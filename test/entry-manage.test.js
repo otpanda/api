@@ -24,7 +24,7 @@ const RENAME='/v1/manage/entry/rename',ACCOUNT='/v1/manage/entry/account',ASSIGN
 const pre=(worker,env,path,method,headers='authorization, content-type',origin=APP)=>worker.fetch(request(path,{method:'OPTIONS',headers:{Origin:origin,'Access-Control-Request-Method':method,'Access-Control-Request-Headers':headers}}),env,{waitUntil(){}});
 test('public entry: assignment and entry-management preflight is exact, POST only, no extra headers',async()=>{
  const worker=createAuthOnlyWorker(),env={DEPLOYMENT_STAGE:'auth-only'};
- for(const path of [RENAME,ACCOUNT,...ASSIGN]){
+ for(const path of [RENAME,ACCOUNT,'/v1/manage/entry/delete','/v1/manage/entry/remove',...ASSIGN]){
   const ok=await pre(worker,env,path,'POST');assert.equal(ok.status,204,path);
   assert.equal(ok.headers.get('access-control-allow-origin'),APP);assert.notEqual(ok.headers.get('access-control-allow-credentials'),'true');
   assert.deepEqual(ok.headers.get('access-control-allow-headers').toLowerCase().split(',').map(v=>v.trim()).sort(),['authorization','content-type']);
@@ -40,7 +40,7 @@ test('public entry: assignment and entry routes need Origin, web bearer and POST
   const a=await account(db,'em-a@example.test'),n=await account(db,'em-n@example.test','native').catch(()=>undefined);
   db.sqlite.prepare("INSERT INTO entries(entry_id,owner_id,service_id,label,created_at) VALUES ('e1',?,'service','Keep',1)").run(a.ownerId);
   const json={'Content-Type':'application/json'},body='{"entryId":"e1","label":"X"}';
-  for(const path of [RENAME,ACCOUNT,...ASSIGN]){
+  for(const path of [RENAME,ACCOUNT,'/v1/manage/entry/delete','/v1/manage/entry/remove',...ASSIGN]){
    assert.equal((await worker.fetch(request(path,{method:'POST',headers:{Origin:APP,...json},body}),env,ctx)).status,401,'no bearer '+path);
    assert.equal((await worker.fetch(request(path,{method:'POST',headers:{Origin:APP,...json,Authorization:'Bearer automation'},body}),env,ctx)).status,401,'bad bearer');
    assert.equal((await worker.fetch(request(path,{method:'POST',headers:{...json,Authorization:'Bearer '+a.access},body}),env,ctx)).status,403,'no origin '+path);
@@ -49,7 +49,7 @@ test('public entry: assignment and entry routes need Origin, web bearer and POST
    if(n)assert.equal((await worker.fetch(request(path,{method:'POST',headers:{Origin:APP,...json,Authorization:'Bearer '+n.access},body}),env,ctx)).status,401,'native token refused '+path);
   }
   assert.equal(db.sqlite.prepare("SELECT label FROM entries WHERE entry_id='e1'").get().label,'Keep');
-  for(const path of ['/v1/manage/entry','/v1/manage/entry/delete','/v1/manage/entry/rename/','/v1/manage/entry/create','/v1/manage/assignment','/v1/manage/assignment/begin/x','/v1/manage/confirm-assignment','/v1/manage/entries/rename'])assert.equal((await worker.fetch(request(path,{method:'POST',headers:{Origin:APP,...json,Authorization:'Bearer '+a.access},body}),env,ctx)).status,404,path);
+  for(const path of ['/v1/manage/entry','/v1/manage/entry/rename/','/v1/manage/entry/create','/v1/manage/assignment','/v1/manage/assignment/begin/x','/v1/manage/confirm-assignment','/v1/manage/entries/rename'])assert.equal((await worker.fetch(request(path,{method:'POST',headers:{Origin:APP,...json,Authorization:'Bearer '+a.access},body}),env,ctx)).status,404,path);
   // Assignment refuses a query string before any work.
   assert.equal((await worker.fetch(request(ASSIGN[0]+'?x=1',{method:'POST',headers:{Origin:APP,...json,Authorization:'Bearer '+a.access},body:'{}'}),env,ctx)).status,400);
  }finally{db.sqlite.close();}

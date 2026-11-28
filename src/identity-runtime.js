@@ -182,7 +182,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
    else if(url.pathname==='/v1/manage/entry/domains')handler=entryDomains;
    else if(url.pathname==='/v1/manage/entry/sources')handler=entrySources;
    else if(['/v1/manage/rules/capabilities','/v1/manage/entry/rules','/v1/manage/entry/rule','/v1/manage/entry/rule/delete'].includes(url.pathname))handler=entryRules;
-   else if(['/v1/manage/entry/rename','/v1/manage/entry/account'].includes(url.pathname))handler=entryManage;
+   else if(['/v1/manage/entry/rename','/v1/manage/entry/account','/v1/manage/entry/delete','/v1/manage/entry/remove'].includes(url.pathname))handler=entryManage;
    else if(['/v1/manage/organization','/v1/manage/organization-copy'].includes(url.pathname))handler=organization;
    else if(realtimeHttp&&['/auth/realtime/ticket','/auth/realtime'].includes(url.pathname))handler=realtimeHttp;
    else return json({error:'not_found'},404);
