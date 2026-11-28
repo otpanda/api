@@ -19,6 +19,6 @@ test('malformed native fingerprint config disables native signup only: web signu
   const off=createSignupWorkerAdapter({resolveTrustedIngress:async()=> '192.0.2.1'}),good={...base,NATIVE_AUTH_ENABLED:'1',NATIVE_ASSET_FINGERPRINTS:Array(32).fill('AB').join(':')};
   assert.equal((await off.fetch(new Request(start),good,ctx)).status,200);
   assert.notEqual((await off.fetch(nativeReq(),good,ctx)).status,404,'valid signer serves native routes');
-  const disabled=createSignupWorkerAdapter({resolveTrustedIngress:async()=> '192.0.2.1'});assert.equal((await disabled.fetch(nativeReq(),{...good,NATIVE_AUTH_ENABLED:'0'},ctx)).status,404);
+  const disabled=createSignupWorkerAdapter({resolveTrustedIngress:async()=> '192.0.2.1'});assert.notEqual((await disabled.fetch(nativeReq(),{...good,NATIVE_AUTH_ENABLED:'0'},ctx)).status,404,'no readiness gate: fingerprints alone decide native signup');
  }finally{db.sqlite.close();}
 });

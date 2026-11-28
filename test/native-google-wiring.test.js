@@ -7,7 +7,7 @@ test('worker adapter wires native Google: configured audience gives a nonce, non
  const mk=()=>createBrowserWorkerAdapter({resolveTrustedIngress:async()=>'192.0.2.1',fetchImpl:async()=>{throw Error('no network')}});
  const on=env({GOOGLE_CLIENT_ID:AUD}),r=await begin(mk(),on);assert.equal(r.status,200);const b=await r.json();assert.match(b.nonce,/^otpda_/);assert.ok(b.expires_at>0);
  assert.equal((await begin(mk(),env({}))).status,503);// no audience: fail closed
- assert.equal((await begin(mk(),env({GOOGLE_CLIENT_ID:AUD,NATIVE_AUTH_ENABLED:'0'}))).status,404);
+ assert.equal((await begin(mk(),env({GOOGLE_CLIENT_ID:AUD,NATIVE_AUTH_ENABLED:'0'}))).status,200,'no readiness gate: audiences alone decide');
  assert.equal((await begin(mk(),env({NATIVE_GOOGLE_AUDIENCES:'not-a-google-client'}))).status,503);// non-Google audience syntax is dropped
  const ex=await begin(mk(),env({GOOGLE_CLIENT_ID:'other.apps.googleusercontent.com',NATIVE_GOOGLE_AUDIENCES:AUD}));assert.equal(ex.status,200);// explicit audiences win
 });

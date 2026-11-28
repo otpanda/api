@@ -43,7 +43,7 @@ test('public entry: assignment and entry routes need Origin, web bearer and POST
   for(const path of [RENAME,ACCOUNT,'/v1/manage/entry/delete','/v1/manage/entry/remove',...ASSIGN]){
    assert.equal((await worker.fetch(request(path,{method:'POST',headers:{Origin:APP,...json},body}),env,ctx)).status,401,'no bearer '+path);
    assert.equal((await worker.fetch(request(path,{method:'POST',headers:{Origin:APP,...json,Authorization:'Bearer automation'},body}),env,ctx)).status,401,'bad bearer');
-   assert.equal((await worker.fetch(request(path,{method:'POST',headers:{...json,Authorization:'Bearer '+a.access},body}),env,ctx)).status,403,'no origin '+path);
+   assert.equal((await worker.fetch(request(path,{method:'POST',headers:{...json,Authorization:'Bearer '+a.access},body}),env,ctx)).status,401,'no origin authenticates as native; web token refused '+path);
    assert.equal((await worker.fetch(request(path,{method:'POST',headers:{Origin:'https://wrong.test',...json,Authorization:'Bearer '+a.access},body}),env,ctx)).status,403,'wrong origin');
    for(const method of ['GET','PUT','PATCH','DELETE'])assert.equal((await worker.fetch(request(path,{method,headers:{Origin:APP,...json,Authorization:'Bearer '+a.access},body:method==='GET'?undefined:body}),env,ctx)).status,405,path+method);
    if(n)assert.equal((await worker.fetch(request(path,{method:'POST',headers:{Origin:APP,...json,Authorization:'Bearer '+n.access},body}),env,ctx)).status,401,'native token refused '+path);

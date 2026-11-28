@@ -50,6 +50,9 @@ test('extension exchange creates exactly one extension device with a key; renew 
  assert.ok(good);
  const lo=await f.ext.challenge({deviceId:e.deviceId,purpose:'logout'}),ls=await sign(k,{purpose:'logout',deviceId:e.deviceId,nonce:lo.nonce,expiresAt:lo.expiresAt,profile:prof});
  assert.equal(await f.ext.logout({deviceId:e.deviceId,nonce:lo.nonce,expiresAt:lo.expiresAt,signature:ls}),true);assert.equal(await f.sessions.authenticate(e.access),undefined);
+ // extension profile shares the durable logout receipt: the identical signed request settles true.
+ assert.equal(await f.ext.logout({deviceId:e.deviceId,nonce:lo.nonce,expiresAt:lo.expiresAt,signature:ls}),true,'extension receipt replay');
+ assert.equal(await f.ext.logout({deviceId:e.deviceId,nonce:lo.nonce,expiresAt:lo.expiresAt,signature:await sign(await newKey(),{purpose:'logout',deviceId:e.deviceId,nonce:lo.nonce,expiresAt:lo.expiresAt,profile:prof})}),false,'wrong key stays false');
  f.db.sqlite.close();
 });
 test('kinds never cross: native service cannot see, renew, log out or redeem extension things and vice versa',async()=>{

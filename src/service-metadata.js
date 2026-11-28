@@ -26,9 +26,23 @@ export class ServiceMetadata {
   if(iconKey!==null&&!/^[a-z0-9_-]{1,64}$/.test(iconKey))throw new TypeError('Local icon key required');
   await this.db.prepare('INSERT INTO services (service_id,name,website_host,icon_key) VALUES (?1,?2,?3,?4) ON CONFLICT(service_id) DO UPDATE SET name=excluded.name,website_host=excluded.website_host,icon_key=excluded.icon_key').bind(serviceId,name,websiteHost,iconKey).run();
  }
- async setEntryAccount(ownerId,entryId,accountName){
-  if(accountName!==null)bounded(accountName,120);
-  const r=await this.db.prepare('UPDATE entries SET account_name = ?1 WHERE owner_id = ?2 AND entry_id = ?3').bind(accountName,ownerId,entryId).run();return r.meta.changes>=1;
+ async setEntryAccount(ownerId,entryId,accountName,now=Date.now()){
+  // Canonical text: already trimmed, control-free, 1..120. '' maps to the
+  // canonical no-account value (NULL), matching the metadata wire contract;
+  // legacy null stays NULL.
+  if(accountName==='')accountName=null;
+  if(accountName!==null){bounded(accountName,120);if(accountName!==accountName.trim()||/[\x00-\x1f\x7f]/.test(accountName))throw new TypeError('Canonical account required');}
+  // Per-field winner compatibility, same contract as EntryAccess.updateEntry.
+  const prior=await this.db.prepare(`SELECT edited_at AS editedAt,device FROM workspace_metadata_winners WHERE owner_id=?1 AND entry_id=?2 AND field='account'`).bind(ownerId,entryId).first();
+  const stampAt=prior&&prior.device==='server'&&prior.editedAt>=now?prior.editedAt+1:now,operation=crypto.randomUUID();
+  const NEWER=`(excluded.edited_at>workspace_metadata_winners.edited_at)OR(excluded.edited_at=workspace_metadata_winners.edited_at AND excluded.device>workspace_metadata_winners.device)OR(excluded.edited_at=workspace_metadata_winners.edited_at AND excluded.device=workspace_metadata_winners.device AND excluded.operation>workspace_metadata_winners.operation)`;
+  const owner='EXISTS(SELECT 1 FROM entries e WHERE e.entry_id=?2 AND e.owner_id=?1)';
+  const r=await this.db.batch([
+   this.db.prepare('UPDATE entries SET account_name = ?3 WHERE owner_id = ?1 AND entry_id = ?2').bind(ownerId,entryId,accountName),
+   this.db.prepare(`INSERT INTO workspace_metadata_winners(owner_id,entry_id,field,value,edited_at,device,operation,recorded_at) SELECT ?1,?2,'account',?3,?4,'server',?5,?4 WHERE ${owner} ON CONFLICT(owner_id,entry_id,field) DO UPDATE SET value=excluded.value,edited_at=excluded.edited_at,device=excluded.device,operation=excluded.operation,recorded_at=excluded.recorded_at WHERE ${owner} AND ${NEWER}`).bind(ownerId,entryId,JSON.stringify(accountName),stampAt,operation),
+   this.db.prepare(`UPDATE entries SET account_name=json_extract((SELECT w.value FROM workspace_metadata_winners w WHERE w.owner_id=?1 AND w.entry_id=?2 AND w.field='account'),'$') WHERE owner_id=?1 AND entry_id=?2 AND EXISTS(SELECT 1 FROM workspace_metadata_winners w WHERE w.owner_id=?1 AND w.entry_id=?2 AND w.field='account') AND account_name IS NOT json_extract((SELECT w.value FROM workspace_metadata_winners w WHERE w.owner_id=?1 AND w.entry_id=?2 AND w.field='account'),'$')`).bind(ownerId,entryId)
+  ]);
+  return r[0].meta.changes>=1||r[2].meta.changes>=1;
  }
  async setReceiver(ownerId,sourceId,receiver){
   const source=await this.db.prepare('SELECT kind FROM sources WHERE owner_id = ?1 AND source_id = ?2').bind(ownerId,sourceId).first();if(!source)return false;

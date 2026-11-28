@@ -94,23 +94,26 @@ test('native assetlinks serves only configured SHA-256 signer fingerprints; appr
  }finally{db.sqlite.close?.();}
 });
 
-test('native Android routes are OFF by default: every native path is 404 before any database or limiter access, flag must be exactly 1',async()=>{
- const touched=[],db=new Proxy(database(),{get(t,k){touched.push(String(k));return t[k];}});
- const base=config(db),limiter={limit:async()=>{touched.push('limiter');return {success:true};}};
- const paths=['/auth/native/exchange','/auth/native/challenge','/auth/native/renew','/auth/native/logout','/auth/native/google/begin','/auth/native/google/complete','/auth/native/approve','/app-return','/.well-known/assetlinks.json'];
+test('no readiness gate: native paths always route to the runtime (legacy flag names are inert), assetlinks honest without fingerprints',async()=>{
+ const db=database();
+ const base=config(db),limiter={limit:async()=>({success:true})};
+ const paths=['/auth/native/exchange','/auth/native/challenge','/auth/native/renew','/auth/native/logout','/auth/native/google/begin','/auth/native/approve','/app-return'];
  try{
-  for(const flag of [undefined,'','0','true','TRUE','yes',' 1','1 '])for(const p of paths)for(const method of ['GET','POST','OPTIONS']){
-   const worker=createAuthOnlyWorker(),env={...base,IDENTITY_ADDRESS_LIMIT:limiter,IDENTITY_AUTH_GLOBAL_LIMIT:limiter,IDENTITY_READ_GLOBAL_LIMIT:limiter,NATIVE_ASSET_FINGERPRINTS:Array(32).fill('AB').join(':'),...(flag===undefined?{}:{NATIVE_AUTH_ENABLED:flag})};
-   const before=touched.length,r=await worker.fetch(request(p,{method,headers:{'Content-Type':'application/json'},...(method==='POST'?{body:'{}'}:{})}),env,ctx0);
-   assert.equal(r.status,404,String(flag)+' '+method+' '+p);assert.equal(touched.length,before,'no database or limiter use: '+p);
+  for(const extra of [{},{NATIVE_AUTH_ENABLED:'0'},{NATIVE_AUTH_ENABLED:'1'}])for(const p of paths){
+   const worker=createAuthOnlyWorker(),env={...base,IDENTITY_ADDRESS_LIMIT:limiter,IDENTITY_AUTH_GLOBAL_LIMIT:limiter,IDENTITY_READ_GLOBAL_LIMIT:limiter,NATIVE_ASSET_FINGERPRINTS:Array(32).fill('AB').join(':'),...extra};
+   const r=await worker.fetch(request(p,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),env,ctx0);
+   assert.notEqual(r.status,404,'no readiness 404: '+p+' '+JSON.stringify(extra));
   }
+  // Honest security-config gate remains: no asset fingerprints, assetlinks does not exist.
+  const bare=createAuthOnlyWorker(),env2={...base,IDENTITY_ADDRESS_LIMIT:limiter,IDENTITY_AUTH_GLOBAL_LIMIT:limiter,IDENTITY_READ_GLOBAL_LIMIT:limiter};
+  assert.equal((await bare.fetch(request('/.well-known/assetlinks.json'),env2,ctx0)).status,404);
  }finally{db.sqlite?.close?.();}
 });
 const ctx0={waitUntil(){}};
-test('NATIVE_AUTH_ENABLED is part of the latched configuration: flipping it on a live isolate fails closed (503), never half-enables native',async()=>{
+test('the latched configuration fails closed (503) when real config flips on a live isolate',async()=>{
  const db=database(),worker=createAuthOnlyWorker(),env=config(db),ctx1={waitUntil(){}};
  const first=await worker.fetch(request('/v1/manage/session',{headers:{Origin:'https://otpanda.github.io',Authorization:'Bearer '+'a'.repeat(43)}}),env,ctx1);assert.notEqual(first.status,503);
- const flipped=await worker.fetch(request('/v1/manage/session',{headers:{Origin:'https://otpanda.github.io',Authorization:'Bearer '+'a'.repeat(43)}}),{...env,NATIVE_AUTH_ENABLED:'1'},ctx1);assert.equal(flipped.status,503);
+ const flipped=await worker.fetch(request('/v1/manage/session',{headers:{Origin:'https://otpanda.github.io',Authorization:'Bearer '+'a'.repeat(43)}}),{...env,BREVO_API_KEY:'changed'},ctx1);assert.equal(flipped.status,503);
  db.sqlite?.close?.();
 });
 

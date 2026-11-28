@@ -102,6 +102,13 @@ export class MachineAccess {
         .bind(nonce, v.ownerId, granteeId, mode, canDelegate ? 1 : 0, ...g, existingOnly),
       this.db.prepare('DELETE FROM access_grant_entries WHERE grant_id=(SELECT grant_id FROM access_grants WHERE owner_id=?1 AND grantee_id=?2 AND write_nonce=?7) AND ' + guarded(2, v.kind)).bind(v.ownerId, granteeId, ...g, nonce),
       ...list.map(e => this.db.prepare('INSERT INTO access_grant_entries (grant_id,entry_id) SELECT g.grant_id,e.entry_id FROM access_grants g JOIN entries e ON e.owner_id=g.owner_id AND e.entry_id=?3 WHERE g.owner_id=?1 AND g.grantee_id=?2 AND g.write_nonce=?8 AND ' + guarded(3, v.kind)).bind(v.ownerId, granteeId, e, ...g, nonce)),
+      // Every successful grant write conservatively advances the durable
+      // access generation of every entry it covers (bound to this batch's
+      // unique write_nonce, never to timestamp equality): a narrow-then
+      // re-expand sequence always voids incarnations captured before the
+      // lost-access interval, and a refresh never relies on granted_at
+      // having moved. Conservative invalidation only: no data is lost.
+      this.db.prepare(`INSERT INTO recipient_access_generations(recipient_id,entry_id,generation) SELECT ?1,e.entry_id,1 FROM entries e JOIN access_grants g ON g.owner_id=e.owner_id WHERE e.owner_id=?2 AND g.grantee_id=?1 AND g.write_nonce=?3 AND (g.mode='all' OR (g.mode='allow' AND EXISTS(SELECT 1 FROM access_grant_entries l WHERE l.grant_id=g.grant_id AND l.entry_id=e.entry_id)) OR (g.mode='deny' AND NOT EXISTS(SELECT 1 FROM access_grant_entries l WHERE l.grant_id=g.grant_id AND l.entry_id=e.entry_id))) ON CONFLICT(recipient_id,entry_id) DO UPDATE SET generation=generation+1`).bind(granteeId, v.ownerId, nonce),
       this.db.prepare('INSERT INTO tx_assert SELECT CASE WHEN ' + guarded(3, v.kind) + ' AND (SELECT count(*) FROM access_grant_entries WHERE grant_id=(SELECT grant_id FROM access_grants WHERE owner_id=?1 AND grantee_id=?2 AND revoked_at IS NULL))=?3 AND (SELECT write_nonce FROM access_grants WHERE owner_id=?1 AND grantee_id=?2 AND revoked_at IS NULL)=?8 THEN 1 ELSE 0 END').bind(v.ownerId, granteeId, list.length, ...g, nonce)]);
     if (results) return true;
     if (!await this.#live(v, now)) return false;
@@ -161,7 +168,11 @@ export class MachineAccess {
       this.db.prepare(`INSERT INTO sharing_contacts (owner_id,contact_id,contact_ref,created_at) SELECT i.owner_id,i.accepted_by,lower(hex(randomblob(16))),?3 FROM access_invites i WHERE ${mine} ON CONFLICT(owner_id,contact_id) DO UPDATE SET removed_at=NULL`).bind(row.invite_id, v.ownerId, now, null, nonce),
       // Only an explicitly accepted NEW invite clears receiver exclusions,
       // and only for entries this exact invite covers. Owner grant refreshes
-      // never override a recipient's removal.
+      // never override a recipient's removal. Accepting conservatively
+      // advances each covered entry's durable access generation first (bound
+      // to this exact accept nonce), voiding stale incarnations across any
+      // lost-access interval, even within one millisecond.
+      this.db.prepare(`INSERT INTO recipient_access_generations(recipient_id,entry_id,generation) SELECT ?2,e.entry_id,1 FROM access_invites i JOIN entries e ON e.owner_id=i.owner_id WHERE ${mine} AND (i.mode='all' OR (i.mode='allow' AND EXISTS(SELECT 1 FROM access_invite_entries n WHERE n.invite_id=i.invite_id AND n.entry_id=e.entry_id)) OR (i.mode='deny' AND NOT EXISTS(SELECT 1 FROM access_invite_entries n WHERE n.invite_id=i.invite_id AND n.entry_id=e.entry_id))) ON CONFLICT(recipient_id,entry_id) DO UPDATE SET generation=generation+1`).bind(row.invite_id,v.ownerId,now,null,nonce),
       this.db.prepare(`DELETE FROM recipient_entry_exclusions WHERE recipient_id=?2 AND entry_id IN (SELECT e.entry_id FROM access_invites i JOIN entries e ON e.owner_id=i.owner_id WHERE ${mine} AND (i.mode='all' OR (i.mode='allow' AND EXISTS(SELECT 1 FROM access_invite_entries n WHERE n.invite_id=i.invite_id AND n.entry_id=e.entry_id)) OR (i.mode='deny' AND NOT EXISTS(SELECT 1 FROM access_invite_entries n WHERE n.invite_id=i.invite_id AND n.entry_id=e.entry_id))))`).bind(row.invite_id,v.ownerId,now,null,nonce),
       // Consumed by this attempt, session still live, grant carries this attempt's nonce, list copied in full.
       this.db.prepare(`INSERT INTO tx_assert SELECT CASE WHEN ${guarded(5, v.kind)} AND EXISTS (SELECT 1 FROM access_invites i WHERE ${mine}) AND (SELECT write_nonce FROM access_grants WHERE owner_id=?4 AND grantee_id=?2)=?5 AND (SELECT count(*) FROM access_grant_entries WHERE grant_id=(SELECT grant_id FROM access_grants WHERE owner_id=?4 AND grantee_id=?2))=(SELECT count(*) FROM access_invite_entries WHERE invite_id=?1) THEN 1 ELSE 0 END`).bind(row.invite_id, v.ownerId, now, row.owner_id, nonce, ...g)]);

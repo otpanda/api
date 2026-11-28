@@ -569,3 +569,24 @@ test('lost create reply recovered as metadata only, cap released by owner revoke
   assert.deepEqual(await access.listInvites(V.own,NOW),[]);
  }finally{db.sqlite.close();}
 });
+
+test('grant scope shrink and re-expansion conservatively void pending incarnations, at different times and within one millisecond', async () => {
+  const { db, access } = await setup();
+  const gen = (e) => db.sqlite.prepare(`SELECT COALESCE((SELECT generation FROM recipient_access_generations WHERE recipient_id='rec' AND entry_id=?),0) g`).get(e).g;
+  await access.grant(V.own, 'rec', { mode: 'allow', entryIds: ['e1', 'e2'] }, NOW);
+  assert.equal(gen('e1'), 1); assert.equal(gen('e2'), 1);
+  // Narrow at a different time: e2 loses access; only covered entries bump.
+  await access.updateGrant(V.own, 'rec', { mode: 'allow', entryIds: ['e1'] }, NOW + 1);
+  assert.equal(gen('e1'), 2); assert.equal(gen('e2'), 1);
+  // Re-expand later: e2's pre-narrow incarnation can never cross the gap.
+  await access.updateGrant(V.own, 'rec', { mode: 'allow', entryIds: ['e1', 'e2'] }, NOW + 2);
+  assert.equal(gen('e2'), 2);
+  // Same-millisecond narrow then re-expand: still no crossing.
+  await access.updateGrant(V.own, 'rec', { mode: 'allow', entryIds: ['e1'] }, NOW + 3);
+  await access.updateGrant(V.own, 'rec', { mode: 'allow', entryIds: ['e1', 'e2'] }, NOW + 3);
+  assert.equal(gen('e2'), 3);
+  // Failed writes (unknown entry in allow list) bump nothing.
+  await assert.rejects(access.updateGrant(V.own, 'rec', { mode: 'allow', entryIds: ['e1', 'e2', 'zz'] }, NOW + 4), TypeError);
+  assert.equal(gen('e2'), 3);
+  db.sqlite.close();
+});

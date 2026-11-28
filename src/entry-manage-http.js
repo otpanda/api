@@ -40,8 +40,17 @@ export function createEntryManageHttp({db,sessions,clock=Date.now,native=false}=
     const result=await db.prepare(`DELETE FROM entries WHERE entry_id=?1 AND owner_id=?2 AND ${active}`).bind(...args).run();
     return result.meta.changes>=1?reply({ok:true}):reply({error:'not_found'},404);
    }
-   const result=await db.prepare(`INSERT INTO recipient_entry_exclusions(recipient_id,entry_id,created_at) SELECT ?2,e.entry_id,?5 FROM entries e WHERE e.entry_id=?1 AND e.owner_id<>?2 AND EXISTS(SELECT 1 FROM entry_readers r WHERE r.entry_id=e.entry_id AND r.recipient_id=?2) AND ${active} ON CONFLICT(recipient_id,entry_id) DO NOTHING`).bind(...args).run();
-   if(result.meta.changes>=1)return reply({ok:true});
+   // Recipient removal also clears their viewer-private winners, so a later
+   // re-accept never replays metadata they submitted before removing.
+   const result=await db.batch([
+    db.prepare(`INSERT INTO recipient_entry_exclusions(recipient_id,entry_id,created_at) SELECT ?2,e.entry_id,?5 FROM entries e WHERE e.entry_id=?1 AND e.owner_id<>?2 AND EXISTS(SELECT 1 FROM entry_readers r WHERE r.entry_id=e.entry_id AND r.recipient_id=?2) AND ${active} ON CONFLICT(recipient_id,entry_id) DO NOTHING`).bind(...args),
+    // Advance the durable access generation only when THIS call excluded the
+    // entry (created_at binds this exact batch), so a later re-accept never
+    // matches a stale pre-removal incarnation, even within one millisecond.
+    db.prepare(`INSERT INTO recipient_access_generations(recipient_id,entry_id,generation) SELECT ?2,?1,1 WHERE EXISTS(SELECT 1 FROM recipient_entry_exclusions x WHERE x.recipient_id=?2 AND x.entry_id=?1 AND x.created_at=?3) ON CONFLICT(recipient_id,entry_id) DO UPDATE SET generation=generation+1`).bind(args[0],args[1],args[4]),
+    db.prepare('DELETE FROM workspace_metadata_winners WHERE owner_id=?2 AND entry_id=?1').bind(args[0],args[1])
+   ]);
+   if(result[0].meta.changes>=1)return reply({ok:true});
    const prior=await db.prepare(`SELECT 1 FROM recipient_entry_exclusions WHERE entry_id=?1 AND recipient_id=?2 AND ${active}`).bind(...args).first();
    return prior?reply({ok:true}):reply({error:'not_found'},404);
   }
@@ -49,13 +58,25 @@ export function createEntryManageHttp({db,sessions,clock=Date.now,native=false}=
   if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==2||!Object.hasOwn(body,'entryId')||!Object.hasOwn(body,key)||typeof body.entryId!=='string'||!ID.test(body.entryId))return reply({error:'invalid_request'},400);
   const raw=body[key],value=typeof raw==='string'?raw.trim():raw;
   if(rename?(typeof value!=='string'||!value.trim()||value.length>120):(value!==null&&(typeof value!=='string'||!value.trim()||value.length>120)))return reply({error:'invalid_request'},400);
+  // Canonical text is control-free: the stamped value must replay byte-identical.
+  if(typeof value==='string'&&/[\x00-\x1f\x7f]/.test(value))return reply({error:'invalid_request'},400);
   const rate=await takeRateLimit(db,'entry-manage:'+viewer.ownerId,{now:clock(),limit:30});if(!rate.allowed)return reply({error:'rate_limited'},429,{'Retry-After':String(rate.retryAfter)});
   // Owner and live-session conditions sit inside the write. Triggers only fire on a real row update, so changes>=1 means this owner's entry changed.
-  const now=clock(),column=rename?'label':'account_name';
+  const now=clock(),column=rename?'label':'account_name',field=rename?'label':'account',operation=crypto.randomUUID();
   const active=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?4 AND d.owner_id=?3 AND d.generation=?5 AND s.generation=?5 AND d.client_kind='${kind}' AND d.revoked_at IS NULL AND ${MA} AND d.created_at<=?6 AND d.expires_at>?6)`;
   const args=[value,body.entryId,viewer.ownerId,viewer.deviceId,viewer.generation,now];
-  const r=await db.prepare(`UPDATE entries SET ${column}=?1 WHERE entry_id=?2 AND owner_id=?3 AND ${column} IS NOT ?1 AND ${active}`).bind(...args).run();
-  if(r.meta.changes>=1)return reply({ok:true});
+  // Legacy online writer compatibility: record this edit's server stamp and
+  // align the canonical column with the per-field winner in the same
+  // transaction, so a delayed offline arrival never gets a fresh timestamp
+  // and a NEWER recorded edit is never silently overwritten. Sequential
+  // online writes inside one millisecond stay ordered: the server stamp
+  // bumps past a same-or-later SERVER stamp only.
+  const prior=await db.prepare('SELECT edited_at AS editedAt,device FROM workspace_metadata_winners WHERE owner_id=?3 AND entry_id=?2 AND field=?7').bind(...args,field).first();
+  const stampAt=prior&&prior.device==='server'&&prior.editedAt>=now?prior.editedAt+1:now;
+  const upsert=db.prepare(`INSERT INTO workspace_metadata_winners(owner_id,entry_id,field,value,edited_at,device,operation,recorded_at) SELECT ?3,?2,?7,?8,?10,'server',?9,?6 WHERE EXISTS(SELECT 1 FROM entries e WHERE e.entry_id=?2 AND e.owner_id=?3 AND ${active}) ON CONFLICT(owner_id,entry_id,field) DO UPDATE SET value=excluded.value,edited_at=excluded.edited_at,device=excluded.device,operation=excluded.operation,recorded_at=excluded.recorded_at WHERE (EXISTS(SELECT 1 FROM entries e WHERE e.entry_id=?2 AND e.owner_id=?3) AND ${active}) AND ((excluded.edited_at>workspace_metadata_winners.edited_at)OR(excluded.edited_at=workspace_metadata_winners.edited_at AND excluded.device>workspace_metadata_winners.device)OR(excluded.edited_at=workspace_metadata_winners.edited_at AND excluded.device=workspace_metadata_winners.device AND excluded.operation>workspace_metadata_winners.operation))`).bind(...args,field,JSON.stringify(value),operation,stampAt);
+  const align=db.prepare(`UPDATE entries SET ${column}=json_extract((SELECT w.value FROM workspace_metadata_winners w WHERE w.owner_id=?3 AND w.entry_id=?2 AND w.field=?7),'$') WHERE entry_id=?2 AND owner_id=?3 AND ${column} IS NOT json_extract((SELECT w.value FROM workspace_metadata_winners w WHERE w.owner_id=?3 AND w.entry_id=?2 AND w.field=?7),'$') AND ${active}`).bind(...args,field);
+  const r=await db.batch([db.prepare(`UPDATE entries SET ${column}=?1 WHERE entry_id=?2 AND owner_id=?3 AND ${column} IS NOT ?1 AND ${active}`).bind(...args),upsert,align]);
+  if(r[0].meta.changes>=1||r[2].meta.changes>=1)return reply({ok:true});
   const same=await db.prepare(`SELECT entry_id FROM entries WHERE entry_id=?2 AND owner_id=?3 AND ${column} IS ?1 AND ${active}`).bind(...args).first();
   return same?reply({ok:true}):reply({error:'not_found'},404);
  }};

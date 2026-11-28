@@ -60,11 +60,10 @@ test('activation OFF (default): no-Origin android token is refused on every /v1 
  assert.equal((await h.fetch(req('/v1/manage/session',{token:f.webAccess,origin:APP}))).status,200);
  const pre=await f.host(true).fetch(new Request(API+'/v1/manage/session',{method:'OPTIONS'}));assert.equal(pre.status,403,'preflight without Origin is never granted');
  f.db.sqlite.close();});
-test('activation OFF at the runtime itself (no edge help): android token is refused on totp/begin and totp; ON accepts it past auth',async()=>{
- const f=await fixture(),mk=on=>createIdentityRuntime({db:f.db,keys:new Map(),activeKeyId:'x',trustedRequestKey:()=>'192.0.2.1',clock:()=>NOW,native:{enabled:on}});
+test('runtime always accepts native past auth (no readiness switch); legacy enabled flag inert',async()=>{
+ const f=await fixture(),mk=on=>createIdentityRuntime({db:f.db,keys:new Map(),activeKeyId:'x',trustedRequestKey:()=>'192.0.2.1',clock:()=>NOW,native:on===undefined?{}:{enabled:on}});
  for(const p of ['/v1/manage/totp/begin','/v1/manage/totp']){
-  const off=await mk(false).fetch(req(p,{token:f.android,method:'POST',body:'{}'}),{waitUntil(){}});assert.ok([401,403].includes(off.status),'off '+p+off.status);
-  const on=await mk(true).fetch(req(p,{token:f.android,method:'POST',body:'{}'}),{waitUntil(){}});assert.ok(![401,403].includes(on.status),'on '+p+on.status);
+  for(const on of [undefined,false,true]){const r=await mk(on).fetch(req(p,{token:f.android,method:'POST',body:'{}'}),{waitUntil(){}});assert.ok(![401,403].includes(r.status),'native always on '+p+' '+on+' '+r.status);}
  }
  f.db.sqlite.close();});
 

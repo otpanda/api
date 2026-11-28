@@ -49,7 +49,7 @@ test('public entry: organization routes require origin, bearer and the right met
    assert.equal((await worker.fetch(request(path,{method,headers:{Origin:APP,...json},body}),env,ctx)).status,401,'no bearer '+path+method);
    assert.equal((await worker.fetch(request(path,{method,headers:{Origin:APP,...json,Authorization:'Bearer automation'},body}),env,ctx)).status,401,'bad bearer');
    assert.equal((await worker.fetch(request(path,{method,headers:{Origin:'https://wrong.test',...json,Authorization:'Bearer '+'a'.repeat(43)},body}),env,ctx)).status,403,'wrong origin');
-   assert.equal((await worker.fetch(request(path,{method,headers:{...json,Authorization:'Bearer '+'a'.repeat(43)},body}),env,ctx)).status,403,'no origin');
+   assert.equal((await worker.fetch(request(path,{method,headers:{...json,Authorization:'Bearer '+'a'.repeat(43)},body}),env,ctx)).status,401,'no origin authenticates as native; invalid bearer 401');
   }
   for(const method of ['POST','PATCH','DELETE'])assert.equal((await worker.fetch(request(PATHS[0],{method,headers:{Origin:APP,...json},body:'{}'}),env,ctx)).status,405,'organization '+method);
   for(const method of ['GET','PUT','PATCH','DELETE'])assert.equal((await worker.fetch(request(PATHS[1],{method,headers:{Origin:APP,...json},body:method==='GET'?undefined:'{}'}),env,ctx)).status,405,'copy '+method);
