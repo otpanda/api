@@ -3,6 +3,8 @@ name: 'Remote D1 qualification, transfer, seed-sync or legacy upgrade'
 # SQL against remote D1, then deletes both even on failure. Touches no production database or Worker.
 on:
   workflow_call:
+    inputs:
+      suite: {description: 'Qualification suite: transfer, seed-sync or seed-sync-upgrade', type: string, default: transfer, required: false}
 permissions:
   contents: read
 concurrency:
@@ -31,7 +33,7 @@ jobs:
       - name: Create isolated resources, run checks and delete
         shell: bash
         env:
-          SUITE: transfer
+          SUITE: ${{ inputs.suite }}
         run: |
           set -euo pipefail
           case "$SUITE" in transfer|seed-sync|seed-sync-upgrade) ;; *) echo 'unknown suite'; exit 1;; esac
@@ -90,6 +92,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: transfer-qualification-results
-          path: qualification/transfer/transfer-result.json
+          name: ${{ inputs.suite }}-qualification-results
+          path: qualification/${{ inputs.suite }}/${{ inputs.suite }}-result.json
           retention-days: 2
