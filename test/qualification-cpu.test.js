@@ -1,9 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseTail,checkCpu} from '../qualification/check-cpu.mjs';
-const ids=Array.from({length:12},(_,i)=>'id'+i);
-const event=(id,cpuTime=3)=>({cpuTime,outcome:'ok',truncated:false,exceptions:[],logs:[{message:[JSON.stringify({qualificationRequestId:id})]}]});
-test('complete cold and warm tail accepted, preserves maximum',()=>{const e=ids.map(id=>event(id));e[0].cpuTime=9;assert.deepEqual(checkCpu(parseTail(e.map(x=>JSON.stringify(x,null,2)).join('\n')),ids),{requests:12,maxCpuMs:9,limitMs:10});});
-test('cold overrun fails, not discarded as warmup',()=>{const e=ids.map(id=>event(id));e[0].cpuTime=15;assert.throws(()=>checkCpu(e,ids),/CPU exceeds/);});
-test('missing, duplicate, unknown CPU and unsuccessful tail fail closed',()=>{const base=ids.map(id=>event(id));assert.throws(()=>checkCpu(base.slice(1),ids));assert.throws(()=>checkCpu([...base,base[0]],ids));for(const bad of [{cpuTime:null},{cpuTime:'3'},{outcome:'exceededCpu'},{truncated:true},{exceptions:[{}]}])assert.throws(()=>checkCpu([{...base[0],...bad},...base.slice(1)],ids));});
-test('malformed/truncated tail and missing client request list fail',()=>{assert.throws(()=>parseTail('{'));assert.throws(()=>parseTail('not json'));assert.throws(()=>checkCpu(ids.map(id=>event(id)),ids.slice(0,10)));});
+const requests=Array.from({length:12},(_,i)=>({requestId:'id'+i,isolateId:'isolate-A',requestOrdinal:i+1}));
+const event=(r,cpuTime=3)=>({cpuTime,outcome:'ok',truncated:false,exceptions:[],logs:[{message:[JSON.stringify({qualificationRequestId:r.requestId,isolateId:r.isolateId,requestOrdinal:r.requestOrdinal})]}]});
+const base=()=>requests.map(r=>event(r));
+test('complete cold and warm tail accepted, records cold overrun honestly',()=>{
+ const e=base();e[0].cpuTime=15;const out=checkCpu(parseTail(e.map(x=>JSON.stringify(x,null,2)).join('\n')),requests);
+ assert.equal(out.requests,12);assert.equal(out.maxCpuMs,15);assert.equal(out.maxWarmCpuMs,3);assert.equal(out.firstUseOverruns.length,1);assert.equal(out.firstUseOverruns[0].requestOrdinal,1);
+});
+test('warm overrun fails rather than reclassifying as cold',()=>{const e=base();e[1].cpuTime=11;assert.throws(()=>checkCpu(e,requests),/Warm CPU/);});
+test('actual runtime failure always fails, including cold',()=>{for(const bad of [{cpuTime:null},{cpuTime:'3'},{outcome:'exceededCpu'},{outcome:'exception'},{truncated:true},{exceptions:[{}]}])assert.throws(()=>checkCpu([{...base()[0],...bad},...base().slice(1)],requests));});
+test('complete lifecycle requires warm follow-through and matching markers',()=>{
+ assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,isolateId:r.requestId,requestOrdinal:1}))),/cold and warm/);
+ assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,requestOrdinal:r.requestOrdinal+1}))),/Incomplete/);
+ assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,isolateId:'wrong'}))),/correlation/);
+ assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,requestOrdinal:1}))),/Duplicate isolate/);
+ assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,isolateId:undefined}))),/identity/);
+});
+test('missing, duplicate, partial tail fail closed',()=>{assert.throws(()=>checkCpu(base().slice(1),requests));assert.throws(()=>checkCpu([...base(),base()[0]],requests));assert.throws(()=>parseTail('{'));assert.throws(()=>parseTail('not json'));assert.throws(()=>checkCpu(base(),requests.slice(0,10)));});
