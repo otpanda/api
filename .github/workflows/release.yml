@@ -20,10 +20,15 @@ jobs:
     uses: ./.github/workflows/sharing-d1-qualification.yml
     secrets: inherit
   qualify-common-horizon:
+    needs: [qualify-sharing-d1]
     uses: ./.github/workflows/common-horizon-qualification.yml
     secrets: inherit
+  qualify-transfer:
+    needs: [qualify-common-horizon]
+    uses: ./.github/workflows/transfer-d1-qualification.yml
+    secrets: inherit
   release:
-    needs: [qualify-sharing-d1, qualify-common-horizon]
+    needs: [qualify-sharing-d1, qualify-common-horizon, qualify-transfer]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:

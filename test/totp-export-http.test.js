@@ -20,7 +20,7 @@ async function fixture({afterSeal}={}){
  const passkeys={begin:async a=>{seen.push(['begin',a]);return{token:'t'+seen.length,options:{},expiresAt:1};},finishAuthentication:async a=>{seen.push(['finish',a]);return a.token==='bad'||a.token==='spent'?undefined:{generation:0};}};
  const http=createTotpExportHttp({db,sessions:{authenticate:async t=>t==='access'?actor:undefined},getSeedCipher:async()=>{await hook();return cipher;},clock:()=>59000,passkeys,seal:async args=>{const out=await sealExport(args);await afterSeal?.(db);return out;}});
  let n=0;const call=(step,body,headers={})=>http.fetch(new Request(API+'/v1/manage/totp/'+step,{method:'POST',headers:{Origin:APP,Authorization:'Bearer access','Content-Type':'application/json',...headers},body:JSON.stringify(body)}),{clientAddress:'ip'+(n++)});
- return{db,cipher,add,seen,call,setActor:v=>actor=v,setHook:v=>hook=v};
+ return{db,http,cipher,add,seen,call,setActor:v=>actor=v,setHook:v=>hook=v};
 }
 const finBody=(b,c,over={})=>({ephemeralKey:c.pub,entries:b.entries.map(e=>({entryId:e.entryId,version:e.version})),token:'ok',response:{},...over});
 async function begin(f,c,extra={}){const r=await f.call('export-begin',{ephemeralKey:c.pub,...extra});return{r,b:await r.json()};}
@@ -147,3 +147,100 @@ for(const [name,sql] of [
   const {b}=await begin(f,c),r=await f.call('export-finish',finBody(b,c));assert.equal(r.status,409);assert.equal(JSON.stringify(await r.json()).includes('ciphertext'),false);
  }finally{f.db.sqlite.close();}
 });
+// export-list: selection metadata only.
+const list=(f,body,headers={})=>f.call('export-list',body,headers);
+async function pageAll(f,after){const out=[],pages=[];let cursor=after;for(let i=0;i<20;i++){const r=await list(f,cursor===undefined?{}:{after:cursor});assert.equal(r.status,200);const b=await r.json();pages.push(b);out.push(...b.entries);if(b.nextCursor===null)return{out,pages};cursor=b.nextCursor;}throw Error('no end');}
+test('list: owner seeded entries only, metadata only, sorted, explicit null cursor, no store, no passkey, no export attempt spent',async()=>{
+ const f=await fixture();try{
+  const r=await list(f,{});assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');assert.equal(r.headers.get('access-control-allow-origin'),APP);
+  const b=await r.json();assert.deepEqual(Object.keys(b).sort(),['entries','nextCursor']);assert.equal(b.nextCursor,null);
+  assert.deepEqual(b.entries,[{entryId:'e1',label:'Label e1',account:'acce1'},{entryId:'e2',label:'Label e2',account:'acce2'},{entryId:'e3',label:'Label e3',account:'acce3'}]);// no noseed, no other owner's x1
+  const text=JSON.stringify(b);for(const bad of ['envelope','secret','version','issuer','catalogId','x1','noseed',base64urlEncode(secretOf(0))])assert.equal(text.includes(bad),false,bad);
+  assert.deepEqual(f.seen,[]);// no passkey ceremony
+  for(let i=0;i<6;i++)assert.equal((await f.call('export-begin',{ephemeralKey:(await clientKey()).pub})).status,200);// all six begin attempts still available
+ }finally{f.db.sqlite.close();}});
+test('list: pages of 100 (fetched as 101), more than 200 entries page completely with no gaps or repeats',async()=>{
+ const f=await fixture();try{
+  for(let i=0;i<250;i++)await f.add('owner','m'+String(i).padStart(3,'0'),i%200);
+  const {out,pages}=await pageAll(f);
+  assert.deepEqual(pages.map(p=>p.entries.length),[100,100,53]);// 250 m + e1,e2,e3
+  assert.equal(pages[0].nextCursor,pages[0].entries.at(-1).entryId);assert.equal(pages[2].nextCursor,null);
+  const ids=out.map(e=>e.entryId);assert.equal(ids.length,253);assert.equal(new Set(ids).size,253);assert.deepEqual(ids,[...ids].sort());
+  // exact multiple of the page size ends with an explicit null, not a dangling cursor
+  await f.db.prepare("DELETE FROM entries WHERE entry_id IN ('m000','m001','m002') AND owner_id='owner'").run();
+  const again=await pageAll(f);assert.deepEqual(again.pages.map(p=>p.entries.length),[100,100,50]);
+  await f.db.prepare("DELETE FROM entries WHERE entry_id LIKE 'm24%' AND owner_id='owner'").run();
+  const exact=await pageAll(f);assert.equal(exact.out.length,240);assert.equal(exact.pages.at(-1).nextCursor,null);
+ }finally{f.db.sqlite.close();}});
+test('list: exact page-size boundary returns null cursor and the 101st row is never leaked',async()=>{
+ const f=await fixture();try{
+  await f.db.prepare("DELETE FROM entries WHERE owner_id='owner'").run();
+  for(let i=0;i<100;i++)await f.add('owner','p'+String(i).padStart(3,'0'),i);
+  let b=await(await list(f,{})).json();assert.equal(b.entries.length,100);assert.equal(b.nextCursor,null);
+  await f.add('owner','p100',1);b=await(await list(f,{})).json();assert.equal(b.entries.length,100);assert.equal(b.nextCursor,'p099');
+  b=await(await list(f,{after:'p099'})).json();assert.deepEqual(b,{entries:[{entryId:'p100',label:'Label p100',account:'accp100'}],nextCursor:null});
+ }finally{f.db.sqlite.close();}});
+test('list: empty account, other owner isolation, a foreign cursor reveals nothing',async()=>{
+ const f=await fixture();try{
+  f.setActor({ownerId:'other',deviceId:'device',generation:0,clientKind:'web',expiresAt:999999999999});
+  let b=await(await list(f,{})).json();assert.deepEqual(b,{entries:[{entryId:'x1',label:'Label x1',account:'accx1'}],nextCursor:null});
+  f.setActor({ownerId:'nobody',deviceId:'device',generation:0,clientKind:'web',expiresAt:999999999999});
+  b=await(await list(f,{})).json();assert.deepEqual(b,{entries:[],nextCursor:null});
+  f.setActor({ownerId:'owner',deviceId:'device',generation:0,clientKind:'web',expiresAt:999999999999});
+  const foreign=await(await list(f,{after:'x0'})).json(),missing=await(await list(f,{after:'x0'})).json();assert.deepEqual(foreign,missing);
+  assert.deepEqual((await(await list(f,{after:'x1'})).json()).entries,[]);// a cursor is only an ordering bound, even for another owner's id
+  assert.equal((await(await list(f,{after:'zzzz'})).json()).entries.length,0);
+ }finally{f.db.sqlite.close();}});
+test('list: shared-in or reassigned entries (another owner_id) never appear',async()=>{
+ const f=await fixture();try{
+  await f.add('other','shared1',3);await f.db.prepare("DELETE FROM totp_seeds WHERE entry_id='e2'").run();await f.db.prepare("DELETE FROM entries WHERE entry_id='e2'").run();
+  await f.db.prepare("INSERT INTO entries(entry_id,owner_id,service_id,label,created_at) VALUES ('e2','other','custom-totp','Moved',1)").run();await f.db.prepare("INSERT INTO totp_seeds(owner_id,entry_id,envelope,created_at,updated_at) VALUES ('other','e2','{}',1,1)").run();
+  const b=await(await list(f,{})).json();assert.deepEqual(b.entries.map(e=>e.entryId),['e1','e3']);
+ }finally{f.db.sqlite.close();}});
+test('list: unexportable ids (outside the export id alphabet) are skipped so begin never rejects a listed id',async()=>{
+ const f=await fixture();try{
+  const raw=async id=>{await f.db.prepare("INSERT INTO entries(entry_id,owner_id,service_id,label,created_at) VALUES (?,'owner','custom-totp','L',1)").bind(id).run();await f.db.prepare("INSERT INTO totp_seeds(owner_id,entry_id,envelope,created_at,updated_at) VALUES ('owner',?,'{}',1,1)").bind(id).run();};
+  for(const id of ['has space','ok.id-_1','x'.repeat(257),'y'.repeat(256),'bad/slash','ünï'])await raw(id);
+  const b=await(await list(f,{})).json();const ids=b.entries.map(e=>e.entryId);
+  assert.equal(ids.includes('has space'),false);assert.equal(ids.includes('x'.repeat(257)),false);assert.equal(ids.includes('ok.id-_1'),true);assert.equal(ids.includes('y'.repeat(256)),true);
+  assert.equal(ids.includes('bad/slash')||ids.includes('ünï'),false);
+  for(const id of ids)assert.match(id,/^[A-Za-z0-9._-]{1,256}$/);
+ }finally{f.db.sqlite.close();}});
+test('list: races. A removal or addition between pages never repeats or skips surviving rows; the cursor row may be gone',async()=>{
+ const f=await fixture();try{
+  for(let i=0;i<150;i++)await f.add('owner','r'+String(i).padStart(3,'0'),i%100);
+  const first=await(await list(f,{})).json();assert.equal(first.nextCursor,'r096');// e1,e2,e3 then r000..r096
+  await f.db.prepare("DELETE FROM entries WHERE entry_id='r096'").run();// cursor row removed
+  await f.db.prepare("DELETE FROM totp_seeds WHERE entry_id='r100'").run();// seed removed
+  await f.add('owner','r0955',1);// inserted behind the cursor, ahead of it in order? 'r0955' < 'r096' so before cursor: not shown, not repeated
+  await f.add('owner','r150',1);// inserted ahead
+  const next=await(await list(f,{after:first.nextCursor})).json(),ids=next.entries.map(e=>e.entryId);
+  assert.equal(ids.includes('r096'),false);assert.equal(ids.includes('r100'),false);assert.equal(ids.includes('r0955'),false);assert.equal(ids.includes('r150'),true);assert.equal(ids[0],'r097');
+  assert.equal(new Set([...first.entries.map(e=>e.entryId),...ids]).size,first.entries.length+ids.length);
+ }finally{f.db.sqlite.close();}});
+test('list: strict request, cursor, method, origin, auth, query and body shape',async()=>{
+ const f=await fixture();try{
+  for(const bad of [[],null,'x',{after:1},{after:null},{after:''},{after:'bad id'},{after:'x'.repeat(257)},{after:'e1',extra:1},{extra:1},{ephemeralKey:'a'},{after:['e1']}])assert.equal((await list(f,bad)).status,400,JSON.stringify(bad));
+  assert.equal((await list(f,{},{'Content-Type':'text/plain'})).status,400);
+  assert.equal((await list(f,{},{Authorization:'Bearer refresh'})).status,401);
+  assert.equal((await list(f,{},{Origin:'https://evil.test'})).status,403);
+ }finally{f.db.sqlite.close();}});
+test('list: GET, query strings and CORS preflight',async()=>{
+ const f=await fixture();try{
+  const mk=(method,path,headers={},body)=>f.http.fetch(new Request(API+path,{method,headers:{Origin:APP,Authorization:'Bearer access',...headers},body}),{clientAddress:'ipx'+Math.random()});
+  assert.equal((await mk('GET','/v1/manage/totp/export-list')).status,405);
+  assert.equal((await mk('POST','/v1/manage/totp/export-list?after=e1',{'Content-Type':'application/json'},'{}')).status,404);
+  const pre=await mk('OPTIONS','/v1/manage/totp/export-list',{'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'authorization, content-type'});
+  assert.equal(pre.status,204);assert.equal(pre.headers.get('access-control-allow-methods'),'POST');assert.equal(pre.headers.get('access-control-allow-origin'),APP);
+  assert.equal((await mk('OPTIONS','/v1/manage/totp/export-list',{'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'x-evil'})).status,403);
+  assert.equal((await mk('POST','/v1/manage/totp/export-list',{'Content-Type':'application/json'},'{"after":"e1"')).status,400);
+  assert.equal((await mk('POST','/v1/manage/totp/export-list',{'Content-Type':'application/json'},JSON.stringify({after:'e'.repeat(40000)}))).status,400);// over the body cap
+ }finally{f.db.sqlite.close();}});
+test('list: own rate limits; no client address is unavailable; paging does not use export attempts',async()=>{
+ const f=await fixture();try{
+  assert.equal((await f.http.fetch(new Request(API+'/v1/manage/totp/export-list',{method:'POST',headers:{Origin:APP,Authorization:'Bearer access','Content-Type':'application/json'},body:'{}'}),{})).status,503);
+  let last;for(let i=0;i<121;i++)last=await f.http.fetch(new Request(API+'/v1/manage/totp/export-list',{method:'POST',headers:{Origin:APP,Authorization:'Bearer access','Content-Type':'application/json'},body:'{}'}),{clientAddress:'one-ip'});
+  assert.equal(last.status,429);
+  assert.equal((await list(f,{})).status,429);// the owner window is spent whatever the address
+  assert.equal((await f.call('export-begin',{ephemeralKey:(await clientKey()).pub})).status,200);// export attempts are a separate budget
+ }finally{f.db.sqlite.close();}});
