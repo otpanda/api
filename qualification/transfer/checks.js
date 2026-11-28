@@ -75,5 +75,23 @@ export async function runChecks(db){
   const refused=await racing.fetch(new Request(API+'/v1/manage/totp/export-finish',{method:'POST',headers:{Origin:APP,Authorization:'Bearer synthetic','Content-Type':'application/json'},body:JSON.stringify({ephemeralKey:pub,entries:b.body.entries.map(e=>({entryId:e.entryId,version:e.version})),token:'synthetic',response:{}})}),{clientAddress:'export-race'});
   eq(refused.status,409);eq(JSON.stringify(await refused.json()).includes('ciphertext'),false);
  });
+ await check('protocol2 owner recovery is pending then exact saved with no blind resubmit',async()=>{
+  await db.prepare("UPDATE passkey_credentials SET revoked_at=NULL WHERE credential_id='batch-cred'").run();
+  const body={protocol:2,batchNonce:'v2:remote_qualification_recovery_001',items:items(1)};
+  const b=await send('batch-begin',body);eq(b.status,200);eq(b.body.protocol,2);
+  const recover={protocol:2,admissionId:b.body.admissionId,batchNonce:body.batchNonce,recover:true};
+  eq((await send('batch-recover',recover)).body.status,'pending');
+  const committed=await send('batch-finish',{...body,admissionId:b.body.admissionId,token:'synthetic',response:{}});eq(committed.status,201);
+  const recovered=await send('batch-recover',recover);eq(recovered.status,200);eq(recovered.body.status,'saved');eq(recovered.body.entryIds,committed.body.entryIds);
+  eq((await send('batch-recover',{...recover,admissionId:'Z'.repeat(32)})).status,409);
+ });
+ await check('protocol2 fence prevents commit and reports not_saved',async()=>{
+  const body={protocol:2,batchNonce:'v2:remote_qualification_fence_0001',items:items(1)};
+  const b=await send('batch-begin',body);eq(b.status,200);
+  const id={protocol:2,admissionId:b.body.admissionId,batchNonce:body.batchNonce};
+  eq((await send('batch-outcome',{...id,fence:true})).body.status,'fenced');
+  eq((await send('batch-finish',{...body,admissionId:b.body.admissionId,token:'synthetic',response:{}})).status,409);
+  eq((await send('batch-recover',{...id,recover:true})).body.status,'not_saved');
+ });
  return{synthetic:true,pass:checks.every(c=>c.pass),checks,proof:'Real D1 transaction/error semantics and AES-GCM. Synthetic ceremony seam, not installed client proof.'};
 }

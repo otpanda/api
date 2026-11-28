@@ -9,6 +9,8 @@
     "CONTEXT_RETENTION_DAYS": "30",
     "DEPLOYMENT_STAGE": "auth-only",
     "AUTH_ONLY_SIGNUP_MODE": "public",
+    "TOTP_BATCH_IMPORT_ENABLED": "1",
+    "TOTP_EXPORT_ENABLED": "1",
     "EXTENSION_AUTH_ENABLED": "1",
     "EXTENSION_REDIRECTS": "{\"chrome\":\"https://dahkpedanfmbhdocgmcchcdhifkbbien.chromiumapp.org/\"}",
     "EXTENSION_ORIGINS": "[\"chrome-extension://dahkpedanfmbhdocgmcchcdhifkbbien\"]",
