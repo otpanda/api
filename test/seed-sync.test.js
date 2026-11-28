@@ -174,15 +174,15 @@ test('backfill fills non-secret metadata for old rows',async()=>{
   await f.addEntry('a');f.sq.exec('UPDATE totp_seeds SET algorithm=NULL,digits=NULL,period=NULL,seed_bytes=NULL');
   assert.equal(await f.svc.backfillMetadata(),1);assert.deepEqual({...f.sq.prepare('SELECT algorithm a,digits d,period p,seed_bytes b,seed_version v FROM totp_seeds').get()},{a:'SHA-1',d:6,p:30,b:20,v:1});
  }finally{f.close();}});
-test('http: flag off is a 404 before any limiter; android-only, exact keys, definitive codes; happy path',async()=>{
+test('http: always mounted (no readiness switch), unknown op 404 before any db; android-only, exact keys, definitive codes; happy path',async()=>{
  const f=await fixture();try{
   const sessions={authenticate:async()=>({ownerId:'owner',deviceId:'dev',generation:0,clientKind:'android',expiresAt:9999999999999})};
   let touched=0;const spy={prepare(){touched++;throw new Error('db')}};
   const off=createSeedSyncHttp({db:spy,sessions,service:f.svc});
   const post=(h,path,body,hd={})=>h.fetch(new Request(API+'/v1/manage/seed-sync/'+path,{method:'POST',headers:{Authorization:'Bearer a','Content-Type':'application/json',...hd},body:JSON.stringify(body)}),{clientAddress:'a'+Math.random()});
-  assert.equal((await post(off,'snapshot-begin',{keyId:'k',epoch:1})).status,404);assert.equal(touched,0);
+  assert.equal((await post(off,'unknown-op',{})).status,404,'unknown op 404 before any db');assert.equal(touched,0);
   const passkeys={begin:async()=>({token:'t'}),finishAuthentication:async({action})=>({ownerId:'owner',credentialId:'cred',generation:0,verifiedAt:NOW,purpose:'step-up',actionDigest:await hashText(action)})};
-  const on=createSeedSyncHttp({db:f.db,sessions,service:f.svc,passkeys,enabled:true,clock:()=>NOW});
+  const on=createSeedSyncHttp({db:f.db,sessions,service:f.svc,passkeys,clock:()=>NOW});
   assert.equal((await post(on,'snapshot-begin',{keyId:'k',epoch:1},{Origin:'https://otpanda.github.io'})).status,403);
   assert.equal((await post(on,'snapshot-begin',{keyId:'k',epoch:1,extra:1})).status,400);
   assert.equal((await post(on,'snapshot-begin',{keyId:'unknown',epoch:1})).status,409);
@@ -254,7 +254,7 @@ test('per-key pull limit bounds an enrolled key even when per-owner limits are n
 test('http revoke-begin/finish and list routes: exact keys, android session, no Origin',async()=>{
  const f=await fixture();try{
   const sessions={authenticate:async()=>({ownerId:'owner',deviceId:'dev',generation:0,clientKind:'android',expiresAt:9999999999999})};
-  const on=createSeedSyncHttp({db:f.db,sessions,service:f.svc,enabled:true,clock:()=>NOW});
+  const on=createSeedSyncHttp({db:f.db,sessions,service:f.svc,clock:()=>NOW});
   const post=(path,body,hd={})=>on.fetch(new Request(API+'/v1/manage/seed-sync/'+path,{method:'POST',headers:{Authorization:'Bearer a','Content-Type':'application/json',...hd},body:JSON.stringify(body)}),{clientAddress:'a'+Math.random()});
   const {keyId}=await f.enroll();
   assert.equal((await post('list',{x:1})).status,400);
@@ -299,7 +299,7 @@ test('status proof without a session: key-signed, one-use, same-shape begin, sur
 test('http status routes need no bearer, exact keys, no Origin; other routes still do',async()=>{
  const f=await fixture();try{
   const sessions={authenticate:async()=>undefined};
-  const on=createSeedSyncHttp({db:f.db,sessions,service:f.svc,enabled:true,clock:()=>NOW});
+  const on=createSeedSyncHttp({db:f.db,sessions,service:f.svc,clock:()=>NOW});
   const post=(path,body,hd={})=>on.fetch(new Request(API+'/v1/manage/seed-sync/'+path,{method:'POST',headers:{'Content-Type':'application/json',...hd},body:JSON.stringify(body)}),{clientAddress:'a'+Math.random()});
   const {keyId}=await f.enroll();
   assert.equal((await post('snapshot-begin',{keyId,epoch:1})).status,401);

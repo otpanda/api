@@ -62,12 +62,14 @@ import {PersonalOrganizationStore} from './personal-organization.js';
 import {createDeviceSessionInfoHttp} from './device-session-info-http.js';
 import {createPasskeyLabelHttp} from './passkey-label-http.js';
 import {createPersonalOrganizationHttp} from './personal-organization-http.js';
+import {createWorkspaceMetadataHttp} from './workspace-metadata-http.js';
+import {WorkspaceMetadataStore} from './workspace-metadata.js';
 import {createRealtimeHttp} from './realtime-http.js';
 import {createForegroundDrain} from './realtime-foreground.js';
 // Each unrelated HTTP service is built on its first route use. Configuration
 // gates that must fail during startup (extension/batch) remain eager below.
 
-export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestKey,loadCodeKeys,templateSecret=null,templateKeyring=null,context={},deliverRecoveryMail,realtime,native,extension,batch,transfer,seedSync,sharing,clock=Date.now}={}) {
+export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestKey,loadCodeKeys,templateSecret=null,templateKeyring=null,context={},deliverRecoveryMail,realtime,native,extension,batch,clock=Date.now}={}) {
  if(!rawDb||typeof trustedRequestKey!=='function')throw new TypeError('Trusted runtime configuration required');
  // With realtime configured every query of this isolate is counted, so a post-write drain can only spend what the request left of the
  // Free plan's 50 queries per invocation. Without realtime the database object is used untouched.
@@ -89,7 +91,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
   sourcesForOwner:async(...args)=>(await encrypted()).sources.sourcesForOwner(...args),
  };
  const access={activeRecent:async(...args)=>(await encrypted()).access.activeRecent(...args)};
- const nativeOn=native?.enabled===true;// explicit default-off activation: native token acceptance and native routes both depend on it
+ const nativeOn=true;// no readiness switch: native token acceptance and native routes always exist; configuration (fingerprints, audiences) gates honestly
  let extensionHttp;
  if(extension?.enabled===true){try{extensionHttp=createExtensionHttp({db,sessions,clock,redirects:extension.redirects,extensionOrigins:extension.origins??[],extension:new NativeSessionService(db,{clock,profile:extensionProfile(Object.values(extension.redirects??{}))})});}catch{/* Invalid extension config fails closed, never affects web/native. */}}
  const loginHttp=lazyHttp(()=>createWebLoginHttp({db,login,clock})),sessionHttp=lazyHttp(()=>createBrowserSessionHttp({db,sessions,exchanges,renewals:new AccessRenewal(db,{clock}),clock})),logoutHttp=lazyHttp(()=>createBrowserLogoutHttp({db,sessions,clock})),reads=lazyHttp(()=>createDeviceReadHttp({db,sessions,sources,access,native:nativeOn,extensionOrigins:extensionHttp?extension.origins??[]:null,clock}));
@@ -108,17 +110,16 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
  // Authenticated, device/owner/action-bound passkey ceremonies (step-up, register) must verify an assertion from either client: web origin plus the configured android signer. Without a signer this is exactly the web service.
  const managedPasskeys=nativeOn&&nativeOrigins.length?new PasskeyService(db,{clock,verifier:new PasskeyVerifier({androidOrigins:nativeOrigins})}):passkeys;
  const totpManage=lazyHttp(()=>createTotpManagementHttp({db,sessions,getSeedCipher:async()=>(await encrypted()).seedCipher,native:nativeOn,clock,passkeys:managedPasskeys}));
- // Transfer (batch import, export) and seed-sync: each default OFF and independent; a disabled route is not_found before any handler is built.
- const transferOn={batchImport:transfer?.batchImport===true,export:transfer?.export===true};
- const seedSyncOn=seedSync?.enabled===true&&nativeOn;
+ // Transfer (batch import, export) and seed-sync are always mounted; no readiness switches.
  const seedCipherProxy={encrypt:async(...a)=>(await encrypted()).seedCipher.encrypt(...a),decrypt:async(...a)=>(await encrypted()).seedCipher.decrypt(...a)};
- const totpBatchImport=transferOn.batchImport?lazyHttp(()=>createTotpBatchImportHttp({db,sessions,getSeedCipher:async()=>(await encrypted()).seedCipher,native:nativeOn,clock,passkeys:managedPasskeys})):undefined;
- const totpExport=transferOn.export?lazyHttp(()=>createTotpExportHttp({db,sessions,getSeedCipher:async()=>(await encrypted()).seedCipher,native:nativeOn,clock,passkeys:managedPasskeys})):undefined;
- const seedSyncHttp=seedSyncOn?lazyHttp(()=>createSeedSyncHttp({db,sessions,service:new SeedSync({db,cipher:seedCipherProxy,clock}),passkeys:managedPasskeys,enabled:true,clock})):undefined;
+ const totpBatchImport=lazyHttp(()=>createTotpBatchImportHttp({db,sessions,getSeedCipher:async()=>(await encrypted()).seedCipher,native:nativeOn,clock,passkeys:managedPasskeys}));
+ const totpExport=lazyHttp(()=>createTotpExportHttp({db,sessions,getSeedCipher:async()=>(await encrypted()).seedCipher,native:nativeOn,clock,passkeys:managedPasskeys}));
+ const seedSyncHttp=lazyHttp(()=>createSeedSyncHttp({db,sessions,service:new SeedSync({db,cipher:seedCipherProxy,clock}),passkeys:managedPasskeys,clock}));
  const security=lazyHttp(()=>createExtraVerificationHttp({db,sessions,clock,passkeys:managedPasskeys,native:nativeOn}));
  const firstPasskey=lazyHttp(()=>createFirstPasskeyHttp({db,sessions,clock,native:nativeOn,enrollment:new FirstPasskeyEnrollment(db,{clock,passkeys:managedPasskeys})})),addPasskey=lazyHttp(()=>createAddPasskeyHttp({db,sessions,clock,native:nativeOn,passkeys:managedPasskeys})),recovery=lazyHttp(()=>createRecoveryControlsHttp({db,sessions,clock,passkeys:managedPasskeys,native:nativeOn})),emailRecovery=lazyHttp(()=>createEmailRecoveryHttp({db,deliver:deliverRecoveryMail,getCipher:async()=>(await encrypted()).cipher,clock,passkeys})),nativeEmailRecovery=nativeOn&&nativePasskeys?lazyHttp(()=>createEmailRecoveryHttp({db,deliver:deliverRecoveryMail,getCipher:async()=>(await encrypted()).cipher,clock,passkeys:nativePasskeys,native:true})):undefined,nativeLink=nativeOn&&nativeOrigins.length?createNativeGoogleLinkHttp({db,sessions,clock,continuations:async()=>new GoogleContinuation(db,{cipher:(await encrypted()).cipher,clock,passkeys:managedPasskeys})}):undefined;
  const deviceInfo=lazyHttp(()=>createDeviceSessionInfoHttp({db,sessions,native:nativeOn,clock})),passkeyLabel=lazyHttp(()=>createPasskeyLabelHttp({db,sessions,clock,native:nativeOn})),overview=lazyHttp(()=>createAccountOverviewHttp({db,sessions,native:nativeOn,clock})),googleLink=lazyHttp(()=>createGoogleLinkTicketHttp({db,sessions,clock,native:nativeOn}));
  const organization=lazyHttp(()=>createPersonalOrganizationHttp({db,sessions,organization:new PersonalOrganizationStore(db,{clock}),native:nativeOn,clock}));
+ const workspaceMetadata=lazyHttp(()=>createWorkspaceMetadataHttp({db,sessions,store:new WorkspaceMetadataStore(db,{clock}),clock,native:nativeOn}));
  // Readiness is derived from the same validated ingestion configuration, encryption dependency and required schema.
  const managementReady=async()=>{try{await db.prepare('SELECT r.paused_at,r.template_fp,s.revoked_at FROM service_routes r JOIN sources s ON s.source_id=r.source_id LIMIT 0').all();return true;}catch{return false;}};
  const hasTriggers=async names=>{try{const row=await db.prepare(`SELECT count(*) n FROM sqlite_master WHERE type='trigger' AND name IN (${names.map(()=>'?').join(',')})`).bind(...names).first();return Number(row?.n)===names.length;}catch{return false;}};
@@ -139,10 +140,10 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
  const deviceKeyPaths=new Set(['enroll-begin','enroll-finish','enroll-status','adopt-begin','adopt-finish'].map(p=>'/v1/manage/device-key/'+p));
  const ruleIntentPaths=new Set(['begin','finish','status'].map(p=>'/v1/manage/rule-intent/'+p));
  const assignmentPaths=new Set(['begin','finish','status'].map(p=>'/v1/manage/assignment/'+p));
- const sharingHttp=sharing?.enabled===true?lazyHttp(()=>{
+ const sharingHttp=lazyHttp(()=>{
   const access=new MachineAccess(db),reader={async read(...args){const e=await encrypted();return new MachineReader({access,sources:e.sources,seeds:e.seeds,clock}).read(...args);}};
   return createSharingRoutesHttp({db,access,reader,sessions,clock,native:nativeOn});
- }):undefined;
+ });
  const readPaths=new Set(['/v1/manage/session','/v1/manage/entries','/v1/manage/active-codes','/v1/manage/unassigned','/v1/manage/unassigned-context','/v1/manage/sources']);
  const loginPaths=new Set(['/auth/login/start','/auth/login/verify','/auth/login/complete']);
  const inner=async(request,{waitUntil}={})=>{
@@ -184,6 +185,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
    else if(['/v1/manage/rules/capabilities','/v1/manage/entry/rules','/v1/manage/entry/rule','/v1/manage/entry/rule/delete'].includes(url.pathname))handler=entryRules;
    else if(['/v1/manage/entry/rename','/v1/manage/entry/account','/v1/manage/entry/delete','/v1/manage/entry/remove'].includes(url.pathname))handler=entryManage;
    else if(['/v1/manage/organization','/v1/manage/organization-copy'].includes(url.pathname))handler=organization;
+   else if(['/v1/manage/workspace/bootstrap','/v1/manage/workspace/metadata'].includes(url.pathname))handler=workspaceMetadata;
    else if(realtimeHttp&&['/auth/realtime/ticket','/auth/realtime'].includes(url.pathname))handler=realtimeHttp;
    else return json({error:'not_found'},404);
    const clientAddress=canonicalClientAddress(await trustedRequestKey(request));

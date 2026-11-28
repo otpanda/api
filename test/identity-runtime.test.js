@@ -40,17 +40,15 @@ const broken=createIdentityRuntime({...c,native:{enabled:true,assetFingerprints:
 }finally{c.db.sqlite.close();}});
 test('release batch configuration parser matches exact activated three-entry client bounds',async()=>{const {readFileSync}=await import('node:fs');const {batchConfiguration}=await import('../src/browser-worker-adapter.js');const env=JSON.parse(readFileSync('wrangler.jsonc','utf8')).vars;const config=batchConfiguration(env);assert.deepEqual(config,{horizonPolicy:{entryCap:3,budget:100,minPeriod:20,maxPeriod:86400,maxWindow:600,minUsefulWindow:60},ratePerMinute:24,minRemainingMs:1000});});
 
-test('sharing runtime composition is explicit default off',async()=>{const c=await config();try{
+test('sharing runtime composition is always mounted (no readiness switch)',async()=>{const c=await config();try{
  for(const path of ['/v1/manage/sharing/contacts/list','/v1/manage/machine/profiles/list','/v1/machine/code?entry=a&source=all']){
- assert.equal((await createIdentityRuntime(c).fetch(new Request(API+path,{headers:{Origin:APP}}))).status,404);
- assert.equal((await createIdentityRuntime({...c,sharing:{enabled:true}}).fetch(new Request(API+path,{method:path.startsWith('/v1/manage/')?'POST':'GET',headers:{Origin:APP,'Content-Type':'application/json'},...(path.startsWith('/v1/manage/')?{body:'{}'}:{})}))).status,401);
+ assert.notEqual((await createIdentityRuntime(c).fetch(new Request(API+path,{method:path.startsWith('/v1/manage/')?'POST':'GET',headers:{Origin:APP,'Content-Type':'application/json'},...(path.startsWith('/v1/manage/')?{body:'{}'}:{})}))).status,404,'always routed '+path);
  }
 }finally{c.db.sqlite.close();}});
 
-test('recover real dispatcher default off and enabled auth-only; adapter gate precedes db',async()=>{const c=await config();try{
+test('recover real dispatcher always mounted; adapter has no pre-db gate',async()=>{const c=await config();try{
  const request=()=>new Request(API+'/v1/manage/totp/batch-recover',{method:'POST',headers:{Origin:APP,'Content-Type':'application/json'},body:JSON.stringify({protocol:2,admissionId:'Z'.repeat(32),batchNonce:'v2:'+'A'.repeat(22),recover:true})});
- assert.equal((await createIdentityRuntime(c).fetch(request())).status,404);
- assert.equal((await createIdentityRuntime({...c,transfer:{batchImport:true}}).fetch(request())).status,401);
+ assert.equal((await createIdentityRuntime(c).fetch(request())).status,401,'mounted: auth required');
  const {createBrowserWorkerAdapter}=await import('../src/browser-worker-adapter.js');
- assert.equal((await createBrowserWorkerAdapter().fetch(request(),{DB:new Proxy({},{get(){throw Error('must not access db');}})})).status,404);
+ assert.equal((await createBrowserWorkerAdapter().fetch(request(),{DB:new Proxy({},{get(){throw Error('must not access db');}})})).status,503,'no pre-db 404 gate; broken env fails closed');
 }finally{c.db.sqlite.close();}});

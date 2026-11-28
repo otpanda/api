@@ -95,15 +95,67 @@ test('revocation, generation reset and credential revoke end renewal and access 
   const f=await fixture(),k=await newKey(),e=await f.bind(k),ch=await f.native.challenge({deviceId:e.deviceId,purpose:'renew'});kill(f.db.sqlite);
   assert.equal(await f.sessions.authenticate(e.access),undefined);
   assert.equal((await f.native.renew({deviceId:e.deviceId,nonce:ch.nonce,expiresAt:ch.expiresAt,signature:await sign(k,{purpose:'renew',deviceId:e.deviceId,nonce:ch.nonce,expiresAt:ch.expiresAt})})).status,'denied');f.db.sqlite.close();}});
-test('signed logout revokes only that device, once; renew nonce cannot log out; access logout is device-scoped',async()=>{
+test('signed logout revokes only that device once; the identical signed request replays the receipt; renew nonce cannot log out; access logout is device-scoped',async()=>{
  const f=await fixture(),k=await newKey(),e=await f.bind(k),e2=await f.bind(await newKey(),'p'.repeat(43));
  const r=await f.native.challenge({deviceId:e.deviceId,purpose:'renew'});
  assert.equal(await f.native.logout({deviceId:e.deviceId,nonce:r.nonce,expiresAt:r.expiresAt,signature:await sign(k,{purpose:'logout',deviceId:e.deviceId,nonce:r.nonce,expiresAt:r.expiresAt})}),false);
  const l=await f.native.challenge({deviceId:e.deviceId,purpose:'logout'}),body={deviceId:e.deviceId,nonce:l.nonce,expiresAt:l.expiresAt};
  assert.equal(await f.native.logout({...body,signature:'A'.repeat(86)}),false);assert.equal(f.q('SELECT revoked_at r FROM device_sessions WHERE device_id=?',e.deviceId).r,null);
- const sig=await sign(k,{purpose:'logout',...body});assert.equal(await f.native.logout({...body,signature:sig}),true);assert.equal(await f.native.logout({...body,signature:sig}),false);
+ const sig=await sign(k,{purpose:'logout',...body});
+ assert.equal(await f.native.logout({...body,signature:sig}),true);
+ const revokedAt=f.q('SELECT revoked_at r FROM device_sessions WHERE device_id=?',e.deviceId).r;assert.notEqual(revokedAt,null);
+ // Lost-204 replay: the identical authorized request settles the receipt (204), revoking nothing twice.
+ assert.equal(await f.native.logout({...body,signature:sig}),true,'receipt replay');
+ assert.equal(f.q('SELECT revoked_at r FROM device_sessions WHERE device_id=?',e.deviceId).r,revokedAt,'no second effect');
+ // Even after the 60s challenge TTL the identical request still settles.
+ f.setNow(NOW+120000);assert.equal(await f.native.logout({...body,signature:sig}),true,'receipt outlives challenge expiry');f.setNow(NOW);
+ // Conflicts stay indistinguishable false: wrong key, other device, renew-purpose spend, unknown challenge.
+ assert.equal(await f.native.logout({...body,signature:await sign(await newKey(),{purpose:'logout',...body})}),false,'wrong key');
+ assert.equal(await f.native.logout({...body,deviceId:e2.deviceId,signature:await sign(k,{purpose:'logout',...body,deviceId:e2.deviceId})}),false,'other device');
+ assert.equal(await f.native.logout({deviceId:e.deviceId,nonce:r.nonce,expiresAt:r.expiresAt,signature:await sign(k,{purpose:'logout',deviceId:e.deviceId,nonce:r.nonce,expiresAt:r.expiresAt})}),false,'renew nonce');
+ assert.equal(await f.native.logout({...body,nonce:'n'.repeat(43),signature:await sign(k,{purpose:'logout',...body,nonce:'n'.repeat(43)})}),false,'unknown challenge');
  assert.equal(await f.sessions.authenticate(e.access),undefined);assert.ok(await f.sessions.authenticate(e2.access),'other native device untouched');
  assert.equal(await f.native.logoutAccess({deviceId:f.web.deviceId}),false,'web device cannot be revoked via native path');assert.equal(await f.native.logoutAccess({deviceId:e2.deviceId}),true);f.db.sqlite.close();});
+test('concurrent logout operations on one device produce exactly one durable receipt',async()=>{
+ const f=await fixture(),k=await newKey(),e=await f.bind(k);
+ // Two DISTINCT valid challenges for the same device, both verified before either batch commits.
+ const l1=await f.native.challenge({deviceId:e.deviceId,purpose:'logout'}),l2=await f.native.challenge({deviceId:e.deviceId,purpose:'logout'});
+ const b1={deviceId:e.deviceId,nonce:l1.nonce,expiresAt:l1.expiresAt},b2={deviceId:e.deviceId,nonce:l2.nonce,expiresAt:l2.expiresAt};
+ const s1=await sign(k,{purpose:'logout',...b1}),s2=await sign(k,{purpose:'logout',...b2});
+ const r=await Promise.all([f.native.logout({...b1,signature:s1}),f.native.logout({...b2,signature:s2})]);
+ assert.deepEqual(r.sort(),[false,true],'exactly one operation completes the revocation');
+ assert.equal(f.q('SELECT count(*) n FROM native_logout_receipts WHERE device_id=?',e.deviceId).n,1,'unique completed operation per device');
+ assert.equal(await f.native.logout({...b1,signature:s1}),true,'the completed operation replays');
+ assert.equal(await f.native.logout({...b2,signature:s2}),false,'the losing distinct operation never settles');
+ // Concurrent IDENTICAL requests: both settle from the single completed operation.
+ const k2=await newKey(),e2=await f.bind(k2,'q'.repeat(43));
+ const l3=await f.native.challenge({deviceId:e2.deviceId,purpose:'logout'}),b3={deviceId:e2.deviceId,nonce:l3.nonce,expiresAt:l3.expiresAt};
+ const s3=await sign(k2,{purpose:'logout',...b3});
+ await Promise.all([f.native.logout({...b3,signature:s3}),f.native.logout({...b3,signature:s3})]);
+ assert.equal(await f.native.logout({...b3,signature:s3}),true,'identical replay settles');
+ assert.equal(f.q('SELECT count(*) n FROM native_logout_receipts WHERE device_id=?',e2.deviceId).n,1);
+ f.db.sqlite.close();});
+
+test('durable logout receipt survives scheduled cleanup and is purged only with the account',async()=>{
+ const f=await fixture(),k=await newKey(),e=await f.bind(k);
+ const l=await f.native.challenge({deviceId:e.deviceId,purpose:'logout'}),body={deviceId:e.deviceId,nonce:l.nonce,expiresAt:l.expiresAt};
+ const sig=await sign(k,{purpose:'logout',...body});
+ assert.equal(await f.native.logout({...body,signature:sig}),true);
+ // The actual scheduled cleanup reclaims the spent challenge, the revoked device and its key.
+ const {cleanupIdentity}=await import('../src/identity-cleanup.js');
+ f.setNow(NOW+120000);
+ const removed=await cleanupIdentity({db:f.db,clock:f.clock,limit:100});
+ assert.ok(removed.native_challenges>=1&&removed.device_sessions>=1);
+ assert.equal(f.q('SELECT count(*) n FROM native_challenges').n,0);
+ assert.equal(f.q('SELECT count(*) n FROM native_keys WHERE device_id=?',e.deviceId).n,0,'device key reclaimed with the device row');
+ // The identical signed request still settles from the durable receipt, past the 60s TTL.
+ assert.equal(await f.native.logout({...body,signature:sig}),true,'receipt survives cleanup and expiry');
+ // A conflicting request (valid key holder, altered expiry) still fails closed.
+ assert.equal(await f.native.logout({...body,expiresAt:body.expiresAt+1,signature:await sign(k,{purpose:'logout',...body,expiresAt:body.expiresAt+1})}),false,'altered expiry is not the exact request');
+ // The receipt dies only with the account.
+ f.db.sqlite.prepare('DELETE FROM accounts WHERE owner_id=?').run(f.proof.ownerId);
+ assert.equal(await f.native.logout({...body,signature:sig}),false,'receipt purged with the account');
+ f.db.sqlite.close();});
 test('cleanup is bounded and removes only expired rows',async()=>{
  const f=await fixture(),k=await newKey(),e=await f.bind(k);await f.native.challenge({deviceId:e.deviceId,purpose:'renew'});
  await assert.rejects(()=>f.native.cleanup({limit:0}));assert.deepEqual(await f.native.cleanup({limit:10}),[0,0]);f.setNow(NOW+120000);assert.deepEqual(await f.native.cleanup({limit:10}),[0,1]);f.db.sqlite.close();});

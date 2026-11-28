@@ -1,4 +1,4 @@
-// Inactive, unmounted, flag default OFF (404 before any limiter, D1 or key access). Android-only routes: no Origin, bearer android access
+// Android-only routes: no Origin, bearer android access
 // token, exact key sets, POST JSON. Opaque 409 {error:'unavailable'} for every guard failure. The only specific 409 codes are the signed-shape
 // definitive answers 'key-revoked' and 'generation-changed', returned only for a request whose signature verified.
 import {json,takeRateLimit,hashText} from './sessions.js';
@@ -7,11 +7,11 @@ import {seedSyncEnrollAction,seedSyncEnrollBinding} from './seed-sync.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',NS={'Cache-Control':'no-store'},BASE='/v1/manage/seed-sync/';
 const KEYS={'stepup-begin':['installId','keyId','publicJwk'],'enroll-begin':['installId','keyId','publicJwk','response','token'],'enroll-finish':['signature','token'],'snapshot-begin':['epoch','keyId'],'snapshot-finish':['signature','token'],'batch-begin':['entries','ephemeralKey','epoch','keyId'],'batch-finish':['signature','token'],'status-begin':['keyId'],'status-finish':['signature','token'],'revoke-begin':['keyId'],'revoke-finish':['signature','token'],list:[],context:[]};
 const MAX_BYTES={'enroll-begin':16384};
-export function createSeedSyncHttp({db,sessions,service,passkeys,enabled=false,clock=Date.now}={}){
+export function createSeedSyncHttp({db,sessions,service,passkeys,clock=Date.now}={}){
  const auth=createDeviceSessionAuth({sessions,native:true});
  return{async fetch(request,{clientAddress}={}){
   const url=new URL(request.url),op=url.pathname.startsWith(BASE)?url.pathname.slice(BASE.length):'';
-  if(enabled!==true||url.origin!==API||!Object.hasOwn(KEYS,op))return json({error:'not_found'},404,NS);
+  if(url.origin!==API||!Object.hasOwn(KEYS,op))return json({error:'not_found'},404,NS);
   if(request.headers.has('origin'))return json({error:'forbidden'},403,NS);
   if(request.method!=='POST')return json({error:'method_not_allowed'},405,NS);
   if(url.search||request.headers.get('content-type')!=='application/json')return json({error:'invalid_request'},400,NS);

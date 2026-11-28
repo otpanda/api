@@ -129,12 +129,42 @@ export class NativeSessionService{
  }
  // Signed logout. Access-bearer logout is logoutAccess. Revokes only this device.
  async logout({deviceId,nonce,expiresAt,signature}){
-  const v=await this.verified({deviceId,nonce,expiresAt,signature,purpose:'logout'});if(!v)return false;
-  const at=this.now(),receipt=generateAccessToken().tokenId,r=await this.db.batch([
+  const v=await this.verified({deviceId,nonce,expiresAt,signature,purpose:'logout'});
+  if(!v)return this.logoutReceipt({deviceId,nonce,expiresAt,signature});
+  const at=this.now(),receipt=generateAccessToken().tokenId;
+  let r;
+  try{r=await this.db.batch([
    this.db.prepare("UPDATE native_challenges SET used_at=?3,receipt=?5 WHERE challenge_id=?1 AND secret_digest=?2 AND purpose='logout' AND used_at IS NULL AND expires_at>?3 AND device_id=?4").bind(v.nonceId,v.hash,at,deviceId,receipt),
    this.db.prepare(`UPDATE device_sessions SET revoked_at=?1 WHERE device_id=?2 AND client_kind='${this.kind}' AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM native_challenges WHERE challenge_id=?3 AND receipt=?4)`).bind(at,deviceId,v.nonceId,receipt),
-  ]);
-  return r[1].meta.changes>=1;
+   // Durable exact-request receipt in the SAME batch, bound to the completed
+   // operation: it commits only when THIS batch's revocation did (d.revoked_at is
+   // the exact stamp this batch wrote). A concurrent DISTINCT challenge whose
+   // spend wins the race but whose revoke loses it writes NO receipt — one
+   // completed logout operation per device, never two — and settles via
+   // logoutReceipt like any replay.
+   this.db.prepare(`INSERT INTO native_logout_receipts(challenge_id,secret_digest,device_id,public_key,expires_at,used_at,owner_id) SELECT c.challenge_id,c.secret_digest,c.device_id,k.public_key,c.expires_at,c.used_at,d.owner_id FROM native_challenges c JOIN native_keys k ON k.device_id=c.device_id JOIN device_sessions d ON d.device_id=c.device_id WHERE c.challenge_id=?1 AND c.receipt=?2 AND d.revoked_at=?3`).bind(v.nonceId,receipt,at),
+  ]);}catch{
+   // UNIQUE(device_id) backstop fired: a concurrent distinct operation completed
+   // this device's logout with a same-stamp revoked_at. The batch rolled back, so
+   // this operation completed nothing and settles only via the winner's receipt.
+   return this.logoutReceipt({deviceId,nonce,expiresAt,signature});
+  }
+  return r[2].meta.changes>=1?true:this.logoutReceipt({deviceId,nonce,expiresAt,signature});
+ }
+ // Idempotent revocation receipt: the IDENTICAL authorized request (same challenge,
+ // device, expiry and a signature that re-verifies against the key stored with the
+ // receipt) settles true even after the 60s challenge TTL and after cleanup reclaims
+ // the challenge and device rows, so a lost 204 is journal-settling. No active/expiry
+ // predicates and no existence disclosure: unknown, unspent, renew-purpose, other-device
+ // and bad-signature requests all return the same false.
+ async logoutReceipt({deviceId,nonce,expiresAt,signature}){
+  if(typeof deviceId!=='string'||!ID.test(deviceId)||typeof signature!=='string'||!SIG.test(signature)||!Number.isSafeInteger(expiresAt))return false;
+  const n=await digest(nonce);if(!n)return false;
+  const row=await this.db.prepare('SELECT public_key FROM native_logout_receipts WHERE challenge_id=?1 AND secret_digest=?2 AND device_id=?3 AND expires_at=?4').bind(n.id,n.hash,deviceId,expiresAt).first();
+  if(!row)return false;
+  const key=await importRenewalKey(row.public_key);if(!key)return false;
+  let ok=false;try{ok=await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,base64urlDecode(signature,64),nativeMessage({purpose:'logout',deviceId,nonce,expiresAt,profile:this.profile}));}catch{}
+  return ok;
  }
  async logoutAccess({deviceId}){const r=await this.db.prepare(`UPDATE device_sessions SET revoked_at=?1 WHERE device_id=?2 AND client_kind='${this.kind}' AND revoked_at IS NULL`).bind(this.now(),deviceId).run();return r.meta.changes>=1;}
  async cleanup({limit=100}={}){

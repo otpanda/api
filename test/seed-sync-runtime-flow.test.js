@@ -17,7 +17,7 @@ async function world({seedSync=true,kind='android'}={}){
  sq.prepare('INSERT INTO accounts(owner_id,created_at) VALUES(?,?)').run('owner',NOW);sq.prepare('INSERT INTO account_security(owner_id) VALUES(?)').run('owner');sq.prepare("INSERT INTO account_emails(owner_id,email,verified_at,updated_at) VALUES('owner','synthetic@example.test',0,0)").run();
  sq.prepare('INSERT INTO passkey_credentials(credential_id,owner_id,public_key,counter,transports,device_type,backed_up,created_at) VALUES(?,?,?,?,?,?,?,?)').run(c.id,'owner',c.publicKey,0,'[]','singleDevice',0,NOW);
  const sessions=new DeviceSessionService(db,{clock:()=>NOW}),s=await sessions.issue({proof:{ownerId:'owner',credentialId:c.id,generation:0,purpose:'authenticate',verifiedAt:NOW},clientKind:kind});
- const rt=createIdentityRuntime({db,loadCodeKeys:async()=>config,trustedRequestKey:()=> '203.0.113.9',clock:()=>NOW,native:{enabled:true,assetFingerprints:[FP]},seedSync:{enabled:seedSync}});
+ const rt=createIdentityRuntime({db,loadCodeKeys:async()=>config,trustedRequestKey:()=> '203.0.113.9',clock:()=>NOW,native:{assetFingerprints:[FP]}});
  let n=0;const post=async(path,body,{origin,auth=s.access}={})=>{const r=await rt.fetch(new Request(API+'/v1/manage/seed-sync/'+path,{method:'POST',headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+auth}:{}),...(origin?{Origin:origin}:{})},body:JSON.stringify(body)}),{clientAddress:'192.0.2.'+(++n%200),waitUntil(){}});let j;try{j=await r.json();}catch{}return{status:r.status,body:j};};
  const dk=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']),jx=await crypto.subtle.exportKey('jwk',dk.publicKey),jwk={kty:jx.kty,crv:jx.crv,x:jx.x,y:jx.y};
  const sign=async(purpose,challenge)=>base64urlEncode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},dk.privateKey,seedSyncProofMessage(purpose,challenge))));
@@ -68,8 +68,8 @@ test('real assertion verification gates enrollment: wrong android origin, replay
   assert.equal(w.sq.prepare('SELECT count(*) n FROM seed_sync_keys').get().n,0);assert.equal(w.sq.prepare('SELECT count(*) n FROM seed_sync_challenges').get().n,0,'no challenge issued without a verified assertion');
   const ok=await w.enroll();assert.equal(ok.ef.status,200,'a correct flow still works afterwards');
  }finally{w.close();}});
-test('boundary on the composed runtime: flag off is 404, any Origin is 403, no bearer is 401, a web session cannot use it',async()=>{
- const off=await world({seedSync:false});try{assert.equal((await off.post('context',{})).status,404);}finally{off.close();}
+test('boundary on the composed runtime: always mounted (no readiness switch), any Origin is 403, no bearer is 401, a web session cannot use it',async()=>{
+ const off=await world({seedSync:false});try{assert.equal((await off.post('context',{},{auth:null})).status,401,'legacy flag inert: still mounted');}finally{off.close();}
  const w=await world();try{
   assert.equal((await w.post('context',{},{origin:'https://otpanda.github.io'})).status,403);assert.equal((await w.post('context',{},{auth:null})).status,401);
  }finally{w.close();}

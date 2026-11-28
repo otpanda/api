@@ -21,7 +21,10 @@ export function database(path = ':memory:', {skip = []} = {}) {
     async batch(statements) {
       if(process.env.FRESH_OUTBOX==='1'&&!inBatch)sqlite.exec('DELETE FROM realtime_outbox WHERE claimed_at IS NULL AND cursor IS NULL');
       sqlite.exec('BEGIN');inBatch=true;
-      try { const results = []; for (const s of statements) results.push(await s.run()); sqlite.exec('COMMIT'); return results; }
+      // D1 batch semantics: one implicit transaction; SELECT statements return
+      // .results, writes return .meta.changes. Read snapshots inside one batch
+      // are consistent (no interleaved writes), unlike sequential awaits.
+      try { const results = []; for (const s of statements) results.push(/^\s*(select|with)/i.test(s.__sql) ? await s.all() : await s.run()); sqlite.exec('COMMIT'); return results; }
       catch (error) { sqlite.exec('ROLLBACK'); throw error; }
       finally { inBatch=false; }
     },
@@ -29,6 +32,7 @@ export function database(path = ':memory:', {skip = []} = {}) {
       const statement = sqlite.prepare(sql);
       let params = [];
       const query = {
+        __sql: sql,
         bind(...values) { params = values.map(v => Array.isArray(v) ? new Uint8Array(v) : v); return query; },
         async first() { return statement.get(...params) ?? null; },
         async all() { return { results: statement.all(...params), success: true }; },

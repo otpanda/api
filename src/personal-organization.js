@@ -1,4 +1,5 @@
 import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA} from './session-method.js';
+import {overlayOrganizationWinners,serverStamp,upsertStatement} from './workspace-metadata.js';
 const MAX_BYTES = 131072;
 function identifier(v) { if(typeof v!=='string'||!v.trim()||v.length>256||/[\x00-\x1f\x7f]/.test(v))throw new TypeError('Invalid organization identifier'); return v; }
 function exact(v,keys) { if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).length!==keys.length||keys.some(k=>!Object.hasOwn(v,k)))throw new TypeError('Invalid organization document'); }
@@ -46,11 +47,23 @@ export class PersonalOrganizationStore {
  async replace(viewerId,expectedRevision,input,guard) {
   identifier(viewerId);
   if(!Number.isSafeInteger(expectedRevision)||expectedRevision<0||expectedRevision>=Number.MAX_SAFE_INTEGER)throw new TypeError('Invalid organization revision');
-  const document=JSON.stringify(validate(input)),guardValue=guardJson(guard,viewerId);
+  const guardValue=guardJson(guard,viewerId);
   const now=this.#clock();if(!Number.isSafeInteger(now)||now<0)throw new TypeError('Invalid clock');
+  // Legacy online writer compatibility: newer recorded per-field winners are
+  // overlaid onto the incoming document, and every field the PUT writes is
+  // recorded with the server stamp in the same transaction, so a delayed
+  // offline arrival never receives a fresh timestamp and a newer recorded
+  // edit is never silently overwritten. Re-validate the merged document.
+  const stamp=serverStamp(now);
+  const overlay=await overlayOrganizationWinners(this.#db,viewerId,validate(input),stamp);
+  const document=JSON.stringify(validate(overlay.document));
   const result=await this.#db.batch([
    this.#db.prepare(`INSERT INTO personal_organization(viewer_id,revision,document,updated_at) SELECT ?1,0,'{"tags":[],"entries":[]}',?2 WHERE ${sessionGuard(3,2)} ON CONFLICT(viewer_id) DO NOTHING`).bind(viewerId,now,guardValue),
-   this.#db.prepare(`UPDATE personal_organization SET revision=revision+1,document=?2,updated_at=?3 WHERE viewer_id=?1 AND revision=?4 AND ${sessionGuard(5,3)} AND NOT EXISTS(SELECT 1 FROM json_each(?2,'$.entries') p WHERE NOT ${ACCESS})`).bind(viewerId,document,now,expectedRevision,guardValue)
+   // The canonical CAS stamps a UNIQUE operation marker. Winner upserts test
+   // that exact marker inside the same batch, so a stale, rejected or racing
+   // CAS commits no winner at all (no revision probe, no commit-then-compensate).
+   this.#db.prepare(`UPDATE personal_organization SET revision=revision+1,document=?2,updated_at=?3,operation=?6 WHERE viewer_id=?1 AND revision=?4 AND ${sessionGuard(5,3)} AND NOT EXISTS(SELECT 1 FROM json_each(?2,'$.entries') p WHERE NOT ${ACCESS})`).bind(viewerId,document,now,expectedRevision,guardValue,stamp.operation),
+   ...overlay.upserts.map(u=>upsertStatement(this.#db,{ownerId:viewerId,entryId:u.entryId,field:u.field,value:u.value,editedAt:u.editedAt,device:stamp.device,operation:stamp.operation,recordedAt:now},{sql:'EXISTS(SELECT 1 FROM personal_organization po WHERE po.viewer_id=?1 AND po.operation=?9)',bind:[stamp.operation]}))
   ]);
   return result[1].meta.changes>=1 ? {ok:true,revision:expectedRevision+1} : {ok:false};
  }

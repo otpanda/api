@@ -21,7 +21,7 @@ function world({realtime=true,drop=[]}={}){
  const env={DEPLOYMENT_STAGE:'auth-only',AUTH_ONLY_SIGNUP_EMAIL:'owner@example.test',DB:meter.db,BREVO_API_KEY:'synthetic',BREVO_SENDER_EMAIL:'project@example.test',BREVO_REPLY_TO_EMAIL:'project@example.test'};
  for(const k of ['SIGNUP_ADDRESS_LIMIT','SIGNUP_GLOBAL_LIMIT','SIGNUP_VERIFY_ADDRESS_LIMIT','SIGNUP_VERIFY_GLOBAL_LIMIT','IDENTITY_ADDRESS_LIMIT','IDENTITY_AUTH_GLOBAL_LIMIT','IDENTITY_READ_GLOBAL_LIMIT'])env[k]=limiter(k,calls);
  if(realtime){for(const k of ['REALTIME_EXTENSION_ADDRESS_LIMIT','REALTIME_EXTENSION_GLOBAL_LIMIT','REALTIME_EXTENSION_TICKET_LIMIT'])if(!drop.includes(k))env[k]=limiter(k,calls);env.REALTIME_HUB=ns;env.REALTIME_ADDRESS_LIMIT=limiter('REALTIME_ADDRESS_LIMIT',calls);env.REALTIME_GLOBAL_LIMIT=limiter('REALTIME_GLOBAL_LIMIT',calls);env.REALTIME_TICKET_LIMIT=limiter('REALTIME_TICKET_LIMIT',calls);}
- env.EXTENSION_AUTH_ENABLED='1';env.EXTENSION_REDIRECTS=JSON.stringify({chrome:R1});env.EXTENSION_ORIGINS=JSON.stringify([EXTO]);
+ env.EXTENSION_REDIRECTS=JSON.stringify({chrome:R1});env.EXTENSION_ORIGINS=JSON.stringify([EXTO]);
  for(const k of drop)delete env[k];
  return {raw,meter,calls,stub,env,nsCalls};
 }
@@ -38,7 +38,7 @@ const P1='/auth/extension/realtime/ticket',P2='/auth/extension/realtime';
 const hdr=(o,extra={})=>({...(o?{Origin:o}:{}),...extra});
 const run=(worker,env,path,method,headers)=>worker.fetch(req(path,{method,headers}),env,{waitUntil(){}});
 test('extension realtime paths do not exist unless extension auth AND all three own limiter bindings exist; web/android realtime is unaffected; nothing is charged',async()=>{
- for(const [drop,env2] of [[[],{EXTENSION_AUTH_ENABLED:'0'}],[['REALTIME_EXTENSION_ADDRESS_LIMIT'],{}],[['REALTIME_EXTENSION_GLOBAL_LIMIT'],{}],[['REALTIME_EXTENSION_TICKET_LIMIT'],{}],[['REALTIME_HUB'],{}]]){
+ for(const [drop,env2] of [[['EXTENSION_REDIRECTS'],{}],[['REALTIME_EXTENSION_ADDRESS_LIMIT'],{}],[['REALTIME_EXTENSION_GLOBAL_LIMIT'],{}],[['REALTIME_EXTENSION_TICKET_LIMIT'],{}],[['REALTIME_HUB'],{}]]){
   const w=world({drop});Object.assign(w.env,env2);const worker=createAuthOnlyWorker();w.calls.length=0;const q0=w.meter.count();
   for(const [p,m] of [[P1,'POST'],[P2,'GET'],[P1,'OPTIONS']])assert.equal((await run(worker,w.env,p,m,hdr(m==='OPTIONS'?APP:null))).status,404,p+m+drop+JSON.stringify(env2));
   assert.equal(w.calls.length+w.meter.count()-q0+w.stub.n,0,'nothing charged');

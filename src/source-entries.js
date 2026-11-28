@@ -57,10 +57,19 @@ export class SourceEntryStore {
     // Unknown services work immediately. The generic display name is the
     // service identifier, never a caller-controlled overwrite of a catalog.
     [ownerId,serviceId].forEach(id); label(name);
-    if(accountName!==null)label(accountName);
+    // Initial label/account are stamped at creation: both must be canonical
+    // text (already trimmed, control-free, within the wire bounds) so the
+    // recorded winner and the canonical column replay byte-identical.
+    if(name!==name.trim()||/[\x00-\x1f\x7f]/.test(name))throw new TypeError('Canonical label required');
+    if(accountName==='')accountName=null;
+    if(accountName!==null){label(accountName);if(accountName!==accountName.trim()||/[\x00-\x1f\x7f]/.test(accountName))throw new TypeError('Canonical account required');}
+    // Initial label/account win by creation stamp, so a later offline edit
+    // must be genuinely newer to overwrite what the owner already set.
     await this.db.batch([
       this.db.prepare('INSERT INTO services (service_id,name) VALUES (?1,?1) ON CONFLICT(service_id) DO NOTHING').bind(serviceId),
       this.db.prepare('INSERT INTO entries (entry_id, owner_id, service_id, label, created_at, account_name) VALUES (?1,?2,?3,?4,?5,?6)').bind(entryId,ownerId,serviceId,name,now,accountName),
+      this.db.prepare(`INSERT INTO workspace_metadata_winners(owner_id,entry_id,field,value,edited_at,device,operation,recorded_at) VALUES (?1,?2,'label',?3,?4,'server',?5,?4)`).bind(ownerId,entryId,JSON.stringify(name),now,crypto.randomUUID()),
+      ...(accountName!==null?[this.db.prepare(`INSERT INTO workspace_metadata_winners(owner_id,entry_id,field,value,edited_at,device,operation,recorded_at) VALUES (?1,?2,'account',?3,?4,'server',?5,?4)`).bind(ownerId,entryId,JSON.stringify(accountName),now,crypto.randomUUID())]:[]),
     ]);
     return entryId;
   }
