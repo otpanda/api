@@ -2,6 +2,7 @@
 // device/generation and the client's ephemeral key. Seeds leave only sealed to that key; no plaintext fallback exists. No storage,
 // no email or notice, no logging of bodies. Source only: not registered in any runtime until primary composes it.
 //   POST /v1/manage/totp/export-begin   {ephemeralKey, entryIds?}                      -> {token, options, expiresAt, entries:[{entryId,version,label,account,issuer,catalogId}], unavailable:[entryId]}
+//   POST /v1/manage/totp/export-list    {after?: entryId}                               -> {entries:[{entryId,label,account}], nextCursor: entryId|null}  (metadata only, no seed read, no passkey)
 //   POST /v1/manage/totp/export-finish  {ephemeralKey, entries:[{entryId,version}], token, response}
 //                                       -> 200 {serverPublicKey, entries:[{entryId,version,label,account,issuer,algorithm,digits,period,nonce,ciphertext}]}
 import {PasskeyService} from './passkey-service.js';
@@ -11,7 +12,7 @@ import {importClientEphemeral,sealExport,sha256Hex} from './totp-export-seal.js'
 import {SESSION_METHOD_JOIN,SESSION_METHOD_ACTIVE} from './session-method.js';
 import {base64urlDecode} from './tokens.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',BASE='/v1/manage/totp/';
-export const MAX_EXPORT_ENTRIES=200,MAX_BODY_BYTES=32768,HOUR=3600000;
+export const MAX_EXPORT_ENTRIES=200,LIST_PAGE=100,MAX_BODY_BYTES=32768,HOUR=3600000;
 const cors={'Access-Control-Allow-Origin':APP,Vary:'Origin'};
 const ID=/^[A-Za-z0-9._-]{1,256}$/,VERSION=/^[0-9a-f]{64}$/;
 async function bodyOf(request){
@@ -34,7 +35,7 @@ export function createTotpExportHttp({db,sessions,getSeedCipher,clock=Date.now,n
  return{async fetch(request,{clientAddress}={}){
   const u=new URL(request.url),reply=(v,status=200)=>json(v,status,{...cors,'Cache-Control':'no-store'});
   const step=u.pathname.startsWith(BASE)?u.pathname.slice(BASE.length):'';
-  if(u.origin!==API||!['export-begin','export-finish'].includes(step)||u.search)return json({error:'not_found'},404);
+  if(u.origin!==API||!['export-begin','export-finish','export-list'].includes(step)||u.search)return json({error:'not_found'},404);
   if(!auth.originAllowed(request))return json({error:'forbidden'},403);
   if(request.method==='OPTIONS'){
    const h=(request.headers.get('access-control-request-headers')??'').toLowerCase().split(',').map(v=>v.trim()).filter(Boolean);
@@ -43,6 +44,22 @@ export function createTotpExportHttp({db,sessions,getSeedCipher,clock=Date.now,n
   if(request.method!=='POST')return reply({error:'method_not_allowed'},405);
   if(!clientAddress)return reply({error:'unavailable'},503);
   try{
+   if(step==='export-list'){
+    // Selection metadata only. Owner rows that have a stored seed (existence only, the envelope is never selected or decrypted) and an id
+    // the export steps would accept. Keyset on entry_id, 100 per page (fetched as 101). Own, larger limits: paging must not spend the export attempts.
+    const lip=await takeRateLimit(db,'totp-export-list-ip:'+clientAddress,{now:clock(),limit:120});if(!lip.allowed)return reply({error:'rate_limited'},429);
+    const lu=await auth.authenticate(request);if(!lu)return reply({error:'unauthorized'},401);
+    const lrate=await takeRateLimit(db,'totp-export-list-owner:'+lu.ownerId,{now:clock(),limit:120,windowMs:HOUR});if(!lrate.allowed)return reply({error:'rate_limited'},429);
+    let after=null;
+    try{
+     const body=await bodyOf(request);
+     if(!exactKeys(body,'','after'))throw Error();
+     if(Object.hasOwn(body,'after')){if(typeof body.after!=='string'||!ID.test(body.after))throw Error();after=body.after;}
+    }catch{return reply({error:'invalid_request'},400);}
+    const rows=(await db.prepare(`SELECT e.entry_id,e.label,e.account_name FROM entries e WHERE e.owner_id=?1 AND (?2 IS NULL OR e.entry_id>?2) AND length(e.entry_id) BETWEEN 1 AND 256 AND e.entry_id NOT GLOB '*[^A-Za-z0-9._-]*' AND EXISTS(SELECT 1 FROM totp_seeds s WHERE s.owner_id=e.owner_id AND s.entry_id=e.entry_id) ORDER BY e.entry_id LIMIT ${LIST_PAGE+1}`).bind(lu.ownerId,after).all()).results;
+    const page=rows.slice(0,LIST_PAGE);
+    return reply({entries:page.map(r=>({entryId:r.entry_id,label:r.label,account:r.account_name})),nextCursor:rows.length>LIST_PAGE?page.at(-1).entry_id:null});
+   }
    const ip=await takeRateLimit(db,'totp-export-ip:'+clientAddress,{now:clock(),limit:20});if(!ip.allowed)return reply({error:'rate_limited'},429);
    const user=await auth.authenticate(request);if(!user)return reply({error:'unauthorized'},401);
    // A few attempts per owner per hour, counted on both steps so a stolen session cannot probe.

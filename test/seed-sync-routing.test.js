@@ -3,7 +3,7 @@ import {createIdentityEdgeHost} from '../src/identity-edge-host.js';import {crea
 import {database} from './sqlite-helper.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',yes={limit:async()=>({success:true})};
 const SYNC=['context','list','stepup-begin','enroll-begin','enroll-finish','snapshot-begin','snapshot-finish','batch-begin','batch-finish','status-begin','status-finish','revoke-begin','revoke-finish'].map(o=>'/v1/manage/seed-sync/'+o);
-const BATCH=['batch-begin','batch-finish','batch-outcome'].map(o=>'/v1/manage/totp/'+o),EXPORT=['export-begin','export-finish'].map(o=>'/v1/manage/totp/'+o);
+const BATCH=['batch-begin','batch-finish','batch-outcome'].map(o=>'/v1/manage/totp/'+o),EXPORT=['export-begin','export-finish','export-list'].map(o=>'/v1/manage/totp/'+o);
 const post=(p,h={})=>new Request(API+p,{method:'POST',headers:{'Content-Type':'application/json',...h},body:'{}'});
 test('adapter: every transfer and seed-sync path is 404 by default before any setup, and each flag opens only its own paths',async()=>{
  for(const [env,open] of [[{},[]],[{TOTP_BATCH_IMPORT_ENABLED:'1'},BATCH],[{TOTP_EXPORT_ENABLED:'1'},EXPORT],[{SEED_SYNC_ENABLED:'1',NATIVE_AUTH_ENABLED:'1'},SYNC],[{SEED_SYNC_ENABLED:'1'},[]],[{TOTP_BATCH_IMPORT_ENABLED:'true',TOTP_EXPORT_ENABLED:'yes',SEED_SYNC_ENABLED:'on',NATIVE_AUTH_ENABLED:'1'},[]]]){

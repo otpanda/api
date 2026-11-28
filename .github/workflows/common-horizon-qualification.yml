@@ -27,6 +27,10 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Read-only Workers account plan check
         run: node qualification/account-plan.mjs
+      - name: Fresh release Free-plan evidence and live capacity (read-only)
+        env:
+          RELEASE_FREE_OBSERVATION: ${{ vars.RELEASE_FREE_OBSERVATION }}
+        run: node qualification/release-gate.mjs
       - name: Create isolated resources, measure and delete
         shell: bash
         run: |
@@ -35,15 +39,19 @@ jobs:
           dbid=''
           deployed=0
           cleanup() {
+            result=$?
+            cleanup_failed=0
             set +e
             sleep 10
             if [ -n "${tailpid:-}" ]; then kill "$tailpid"; wait "$tailpid"; fi
             if [ "$deployed" = 1 ]; then
-              node qualification/delete-worker.mjs
+              node qualification/delete-worker.mjs || cleanup_failed=1
             fi
             if [ -n "$dbid" ]; then
-              npx wrangler d1 delete "$dbid" --skip-confirmation --config "$config"
+              npx wrangler d1 delete "$dbid" --skip-confirmation --config "$config" || cleanup_failed=1
             fi
+            if [ "$cleanup_failed" != 0 ]; then exit 1; fi
+            exit "$result"
           }
           trap cleanup EXIT
           name="otpanda-batch-qual-${GITHUB_RUN_ID}"

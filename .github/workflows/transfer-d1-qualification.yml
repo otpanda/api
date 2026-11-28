@@ -1,17 +1,8 @@
 name: 'Remote D1 qualification, transfer, seed-sync or legacy upgrade'
-# Reusable only (workflow_call), NOT called by release.yml: its plan gate needs dashboard observations that a release event cannot supply. A caller must pass them. No push or dispatch trigger. Creates a temporary synthetic D1 database and a throwaway Worker, runs the actual batch-import
+# Reusable only, called by release after the other scratch suites. No push or dispatch trigger. Creates a temporary synthetic D1 database and a throwaway Worker, runs the actual batch-import
 # SQL against remote D1, then deletes both even on failure. Touches no production database or Worker.
 on:
   workflow_call:
-    inputs:
-      suite: {description: 'Which qualification suite to run', type: string, required: true}
-      observed_at: {description: 'Dashboard observation time, ISO UTC ending in Z, at most 30 minutes old', type: string, required: true}
-      observed_plan: {description: 'Exactly workers-free, as read from the authenticated dashboard', type: string, required: true}
-      account_id: {description: 'Cloudflare account id the observation was read from', type: string, required: true}
-      commit: {description: 'Exact commit SHA this run must be for', type: string, required: true}
-      daily_rows_written: {description: 'D1 rows written today (UTC), as observed', type: string, required: true}
-      daily_rows_read: {description: 'D1 rows read today (UTC), as observed', type: string, required: true}
-      database_count: {description: 'D1 databases in the account, as observed', type: string, required: true}
 permissions:
   contents: read
 concurrency:
@@ -33,20 +24,14 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --ignore-scripts
-      - name: Live Free-plan gate (fail closed, before any resource exists)
+      - name: Fresh release Free-plan evidence and live capacity (read-only)
         env:
-          GATE_OBSERVED_AT: ${{ inputs.observed_at }}
-          GATE_PLAN: ${{ inputs.observed_plan }}
-          GATE_ACCOUNT_ID: ${{ inputs.account_id }}
-          GATE_COMMIT: ${{ inputs.commit }}
-          GATE_DAILY_WRITES: ${{ inputs.daily_rows_written }}
-          GATE_DAILY_READS: ${{ inputs.daily_rows_read }}
-          GATE_DB_COUNT: ${{ inputs.database_count }}
-        run: node qualification/plan-gate.mjs
+          RELEASE_FREE_OBSERVATION: ${{ vars.RELEASE_FREE_OBSERVATION }}
+        run: node qualification/release-gate.mjs
       - name: Create isolated resources, run checks and delete
         shell: bash
         env:
-          SUITE: ${{ inputs.suite }}
+          SUITE: transfer
         run: |
           set -euo pipefail
           case "$SUITE" in transfer|seed-sync|seed-sync-upgrade) ;; *) echo 'unknown suite'; exit 1;; esac
@@ -105,6 +90,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.suite }}-qualification-results
-          path: qualification/${{ inputs.suite }}/${{ inputs.suite }}-result.json
+          name: transfer-qualification-results
+          path: qualification/transfer/transfer-result.json
           retention-days: 2
