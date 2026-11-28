@@ -14,8 +14,9 @@ Cloudflare documents per-isolate flexibility for infrequent CPU overruns:
 https://developers.cloudflare.com/workers/platform/limits/
 The 10ms Free allowance is not an unconditional per-invocation hard cutoff.
 This suite accepts a measured first-use overrun only with complete matching
-client/tail request IDs, isolate IDs and ordinals, followed by warm measurements
-for that isolate. It records every cold value and overrun in the report. Every
+client/tail request IDs, isolate IDs and ordinals, with at least five warm measurements overall. A client may land in a
+different fresh isolate on every call; ordinal-1-only isolates are reported
+as cold-only, not forced to receive a follow-up request by uncontrollable routing. It records every cold value and overrun in the report. Every
 warm measurement must be at most 10ms. Missing/truncated/mismatched evidence,
 exceptions and any non-ok outcome (including exceededCpu) fail regardless of
 cold/warm classification. There is no invented guaranteed cold CPU ceiling.

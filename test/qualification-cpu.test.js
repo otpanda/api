@@ -11,10 +11,13 @@ test('complete cold and warm tail accepted, records cold overrun honestly',()=>{
 test('warm overrun fails rather than reclassifying as cold',()=>{const e=base();e[1].cpuTime=11;assert.throws(()=>checkCpu(e,requests),/Warm CPU/);});
 test('actual runtime failure always fails, including cold',()=>{for(const bad of [{cpuTime:null},{cpuTime:'3'},{outcome:'exceededCpu'},{outcome:'exception'},{truncated:true},{exceptions:[{}]}])assert.throws(()=>checkCpu([{...base()[0],...bad},...base().slice(1)],requests));});
 test('complete lifecycle requires warm follow-through and matching markers',()=>{
- assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,isolateId:r.requestId,requestOrdinal:1}))),/cold and warm/);
+ const coldOnly=requests.map(r=>({...r,isolateId:r.requestId,requestOrdinal:1}));
+ assert.throws(()=>checkCpu(coldOnly.map(r=>event(r)),coldOnly),/warm samples/);
  assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,requestOrdinal:r.requestOrdinal+1}))),/Incomplete/);
  assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,isolateId:'wrong'}))),/correlation/);
  assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,requestOrdinal:1}))),/Duplicate isolate/);
  assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,isolateId:undefined}))),/identity/);
 });
 test('missing, duplicate, partial tail fail closed',()=>{assert.throws(()=>checkCpu(base().slice(1),requests));assert.throws(()=>checkCpu([...base(),base()[0]],requests));assert.throws(()=>parseTail('{'));assert.throws(()=>parseTail('not json'));assert.throws(()=>checkCpu(base(),requests.slice(0,10)));});
+
+test('independently routed cold-only isolates are recorded, not required to warm',()=>{const rs=requests.map((r,i)=>i<10?r:{...r,isolateId:'fresh'+i,requestOrdinal:1});const es=rs.map((r,i)=>event(r,i>=10?17:3));const out=checkCpu(es,rs);assert.equal(out.cold.length,3);assert.equal(out.coldOnlyIsolates.length,2);assert.equal(out.maxWarmCpuMs,3);});
