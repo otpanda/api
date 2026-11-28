@@ -11,7 +11,8 @@ test('complete cold and warm tail accepted, records cold overrun honestly',()=>{
 test('warm overrun fails rather than reclassifying as cold',()=>{const e=base();e[1].cpuTime=11;assert.throws(()=>checkCpu(e,requests),/Warm CPU/);});
 test('actual runtime failure always fails, including cold',()=>{for(const bad of [{cpuTime:null},{cpuTime:'3'},{outcome:'exceededCpu'},{outcome:'exception'},{truncated:true},{exceptions:[{}]}])assert.throws(()=>checkCpu([{...base()[0],...bad},...base().slice(1)],requests));});
 test('complete lifecycle requires warm follow-through and matching markers',()=>{
- assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,isolateId:r.requestId,requestOrdinal:1}))),/warm samples/);
+ const coldOnly=requests.map(r=>({...r,isolateId:r.requestId,requestOrdinal:1}));
+ assert.throws(()=>checkCpu(coldOnly.map(r=>event(r)),coldOnly),/warm samples/);
  assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,requestOrdinal:r.requestOrdinal+1}))),/Incomplete/);
  assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,isolateId:'wrong'}))),/correlation/);
  assert.throws(()=>checkCpu(base(),requests.map(r=>({...r,requestOrdinal:1}))),/Duplicate isolate/);
