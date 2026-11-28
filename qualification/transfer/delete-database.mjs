@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
-const conf=JSON.parse(readFileSync('qualification/transfer/wrangler.json','utf8'));
+const conf=JSON.parse(readFileSync(process.env.QUALIFICATION_CONFIG??'qualification/transfer/wrangler.json','utf8'));
 const id=process.argv[2];
-if(!/^otpanda-transfer-qual-[0-9]+$/.test(conf.name)||conf.d1_databases[0].database_id!==id)throw Error('Refuse non-qualification database');
+if(!/^otpanda-(transfer|batch)-qual-[0-9]+$/.test(conf.name)||conf.d1_databases[0].database_id!==id)throw Error('Refuse non-qualification database');
 const root='https://api.cloudflare.com/client/v4/accounts/'+process.env.CLOUDFLARE_ACCOUNT_ID+'/d1/database/'+id;
 const headers={Authorization:'Bearer '+process.env.CLOUDFLARE_API_TOKEN};
 const before=await fetch(root,{headers});

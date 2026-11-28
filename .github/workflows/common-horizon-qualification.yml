@@ -48,7 +48,7 @@ jobs:
               node qualification/delete-worker.mjs || cleanup_failed=1
             fi
             if [ -n "$dbid" ]; then
-              npx wrangler d1 delete "$dbid" --skip-confirmation --config "$config" || cleanup_failed=1
+              QUALIFICATION_CONFIG="$config" node qualification/transfer/delete-database.mjs "$dbid" || cleanup_failed=1
             fi
             if [ "$cleanup_failed" != 0 ]; then exit 1; fi
             exit "$result"
@@ -84,6 +84,7 @@ jobs:
           sleep 8
           kill "$tailpid" || true
           wait "$tailpid" || true
+          node qualification/check-cpu.mjs
       - name: Preserve synthetic aggregate results
         if: always()
         uses: actions/upload-artifact@v4
