@@ -1,6 +1,7 @@
 // Synthetic sharing / machine-access qualification checks against whatever D1 binding they are given.
 // Imported by the isolated Worker (remote D1) and by tool/d1-qualify-sharing.mjs (local simulation).
 // All data is synthetic and created here. Nothing here is imported by production code.
+import {createEntryManageHttp} from '../../src/entry-manage-http.js';
 import { MachineAccess, MachineReader, createMachineHandler } from '../../src/machine-access.js';
 
 const NOW = 1800000000000;
@@ -105,6 +106,20 @@ export async function runChecks(db) {
   await check('triggers fire on grant writes (outbox and revision)', async () => {
     ok(await count('realtime_outbox') > 0, 'outbox rows');
     ok((await db.prepare("SELECT sum(mutation_revision) AS n FROM entries WHERE owner_id='own'").first()).n > 0, 'revision bumped');
+  });
+  await check('receiver exclusion survives owner refresh and clears only with newly accepted covered invite', async () => {
+    await access.grant(V.own,'rec',{mode:'all',canDelegate:true},NOW+100);
+    const p=await access.createProfile(V.rec,{name:'removal',mode:'all'},NOW+100);
+    const handler=createEntryManageHttp({db,sessions:{authenticate:async()=>({...V.rec,clientKind:'web'})},clock:()=>NOW+101});
+    const res=await handler.fetch(new Request('https://otpanda-api.abrahammurciano.workers.dev/v1/manage/entry/remove',{method:'POST',headers:{Origin:'https://otpanda.github.io',Authorization:'Bearer synthetic','Content-Type':'application/json'},body:JSON.stringify({entryId:'e1'})}));
+    eq(res.status,200,'remove');eq(await access.canHumanRead('rec','e1'),false,'human blocked');ok(!await access.canMachineRead(p,'e1',NOW+102),'machine blocked');ok(await access.canHumanRead('rec','e2'),'sibling retained');ok(await access.canHumanRead('own','e1'),'owner retained');
+    await access.grant(V.own,'rec',{mode:'all',canDelegate:true},NOW+103);eq(await access.canHumanRead('rec','e1'),false,'refresh cannot override');
+    const inv=await access.createInvite(V.own,{mode:'allow',entryIds:['e1']},60000,NOW+104);ok(await access.acceptInvite(V.rec,inv.token,NOW+105),'new invite');ok(await access.canHumanRead('rec','e1'),'new invite restores covered access');
+  });
+  await check('owner entry deletion cascades dependent data but keeps source connection',async()=>{
+    const handler=createEntryManageHttp({db,sessions:{authenticate:async()=>({...V.own,clientKind:'web'})},clock:()=>NOW+110});
+    const res=await handler.fetch(new Request('https://otpanda-api.abrahammurciano.workers.dev/v1/manage/entry/delete',{method:'POST',headers:{Origin:'https://otpanda.github.io',Authorization:'Bearer synthetic','Content-Type':'application/json'},body:JSON.stringify({entryId:'e1'})}));
+    eq(res.status,200,'delete');eq(await db.prepare("SELECT entry_id FROM entries WHERE entry_id='e1'").first(),null,'entry absent');eq(await db.prepare("SELECT event_id FROM incoming_codes WHERE entry_id='e1'").first(),null,'code absent');ok(await db.prepare("SELECT source_id FROM sources WHERE source_id='sm'").first(),'source retained');
   });
   return { synthetic: true, checks: results, pass: results.every(r => r.pass) };
 }
