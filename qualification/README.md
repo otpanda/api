@@ -7,3 +7,19 @@ The GitHub workflow creates a temporary D1 database, applies repository migratio
 Test policy only: entryCap1, total-code budget32, period20..86400, maxWindow600, minUsefulWindow60, rate24/min, minRemaining1000ms. These numbers are NOT production defaults. Two one-entry fixture groups each run windows600/60 (600 first for cold request) in three rounds. Fixed synthetic clock and keys are only test data.
 
 Run through .github/workflows/common-horizon-qualification.yml, which runs only when release.yml calls it before a production deploy (no push or dispatch trigger). Cloudflare secrets already established in CI. Local equivalent requires Miniflare/wrangler and repository migrations; local timing is functional/wall only, not Cloudflare CPU. Generated bundle and local driver are not the durable remote evidence. Results artifact includes exact workflow source commit, aggregate result and tail events. Check cleanup log confirms absence.
+
+## CPU enforcement qualification policy
+
+Cloudflare documents per-isolate flexibility for infrequent CPU overruns:
+https://developers.cloudflare.com/workers/platform/limits/
+The 10ms Free allowance is not an unconditional per-invocation hard cutoff.
+This suite accepts a measured first-use overrun only with complete matching
+client/tail request IDs, isolate IDs and ordinals, followed by warm measurements
+for that isolate. It records every cold value and overrun in the report. Every
+warm measurement must be at most 10ms. Missing/truncated/mismatched evidence,
+exceptions and any non-ok outcome (including exceededCpu) fail regardless of
+cold/warm classification. There is no invented guaranteed cold CPU ceiling.
+Cold requests can recur as isolates change; this bounded sample does not prove
+production reliability or an overrun frequency. Monitor actual exceededCpu
+failures and warm CPU after release. The separate 1s global-scope startup limit
+does not exempt lazy initialization performed in a request handler.
