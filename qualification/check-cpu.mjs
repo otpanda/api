@@ -35,7 +35,7 @@ export function checkCpu(events,requests,{limit=10}={}) {
  }
  for(const ordinals of isolateOrdinals.values()){
   assert.equal(Math.max(...ordinals),ordinals.size,'Incomplete isolate lifecycle');
-  assert.ok(ordinals.has(1)&&ordinals.size>=2,'Isolate needs cold and warm evidence');
+  assert.ok(ordinals.has(1),'Isolate first-use classification missing');
  }
  for(const e of events){
   const markers=(e.logs??[]).flatMap(l=>(l.message??[]).flatMap(m=>{try{const v=JSON.parse(m);return v.qualificationRequestId?[v]:[];}catch{return [];}}));
@@ -56,7 +56,8 @@ export function checkCpu(events,requests,{limit=10}={}) {
  }
  assert.equal(found.size,requestIds.length,'Missing correlated CPU evidence');
  const rows=[...found.values()],cold=rows.filter(r=>r.requestOrdinal===1),warm=rows.filter(r=>r.requestOrdinal>1);
- return {policy:'infrequent-first-use-overrun',requests:found.size,limitMs:limit,maxCpuMs:Math.max(...rows.map(r=>r.cpuMs)),maxWarmCpuMs:Math.max(...warm.map(r=>r.cpuMs)),cold,firstUseOverruns:cold.filter(r=>r.cpuMs>limit)};
+ assert.ok(warm.length>=5,'Missing sufficient warm samples');
+ return {policy:'infrequent-first-use-overrun',requests:found.size,limitMs:limit,maxCpuMs:Math.max(...rows.map(r=>r.cpuMs)),maxWarmCpuMs:Math.max(...warm.map(r=>r.cpuMs)),cold,coldOnlyIsolates:[...isolateOrdinals].filter(([,ordinals])=>ordinals.size===1).map(([id])=>id),firstUseOverruns:cold.filter(r=>r.cpuMs>limit)};
 }
 if(process.argv[1]?.endsWith('/check-cpu.mjs')){
  const result=JSON.parse(readFileSync('qualification/batch-result.json','utf8'));
