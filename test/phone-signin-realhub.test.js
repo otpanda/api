@@ -10,7 +10,7 @@ import {createAuthOnlyWorker} from '../src/auth-only-worker.js';
 // private composition only, not published or activated. CPU time is NOT proven locally.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync,readdirSync} from 'node:fs';
+import {readFileSync,readdirSync,existsSync} from 'node:fs';
 import {getPlatformProxy} from 'wrangler';
 import {AccountIdentityService} from '../src/account-identity.js';
 import {PasskeySignupService} from '../src/passkey-signup.js';
@@ -67,7 +67,8 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
   const call=(path,body,headers={})=>forward(post(path,body,{'CF-Connecting-IP':'192.0.2.22',...headers}));
   const bearer={authorization:'Bearer '+web.access};
   const ctx=await browser.newContext();
-  await ctx.route(APP+'/app/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><title>Isolated local phone qualification</title>'}));
+  const compiled=process.env.PHONE_COMPILED_ROOT==='1';
+  await ctx.route(APP+'/app/**',r=>{if(!compiled)return r.fulfill({contentType:'text/html',body:'<!doctype html><title>Isolated local phone qualification</title>'});const path=new URL(r.request().url()).pathname.slice('/app/'.length)||'index.html';if(path.includes('..'))throw Error('invalid path');const file='/tmp/app-phone-requester/build/web/'+path;if(!existsSync(file))return r.fulfill({status:404,body:''});const ext=path.split('.').pop(),mime={html:'text/html',js:'text/javascript',json:'application/json',wasm:'application/wasm',png:'image/png',ttf:'font/ttf',otf:'font/otf'}[ext]??'application/octet-stream';return r.fulfill({contentType:mime,body:readFileSync(file)});});
   await ctx.route(API+'/**',async route=>{
    const r=route.request();const res=await forward(new Request(r.url(),{method:r.method(),headers:{...r.headers(),'CF-Connecting-IP':'192.0.2.23'},...(r.postData()?{body:r.postData()}:{} )}));
    const bytes=Buffer.from(await res.arrayBuffer());
@@ -81,8 +82,11 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
     assert.equal(upgraded.status,101);const socket=upgraded.webSocket;socket.accept();
     socket.addEventListener('message',e=>route.send(e.data));route.onClose(()=>{try{socket.close(1000,'done');}catch{}});
   });
+  await ctx.addInitScript(()=>{const RealWebSocket=WebSocket;globalThis.WebSocket=class extends RealWebSocket{constructor(url,protocols){if(String(url).includes('/auth/phone-signin/wait'))globalThis.phoneOfferedProtocols=protocols;super(url,protocols);}};});
   const src=readFileSync('/tmp/app-phone-requester/tool/phone-signin-requester.js','utf8');
   let page=await ctx.newPage();await page.goto(APP+'/app/');await page.addScriptTag({content:src});
+  const enable=async()=>{await page.waitForFunction(()=>document.querySelector('flt-semantics-placeholder'));await page.evaluate(()=>document.querySelector('flt-semantics-placeholder')?.click());};
+  if(compiled){await enable();await page.getByRole('button',{name:'Sign in with your phone'}).click();await page.waitForFunction(async()=>!!await OTPandaPhoneRequester.create().resume());}
   const b=await page.evaluate(()=>OTPandaPhoneRequester.create().start());const qr=JSON.parse(b.qr);
   const requestSign=async purpose=>page.evaluate(async({purpose,id})=>{const r=indexedDB.open('otpanda-phone-requester-v1');const d=await new Promise(ok=>r.onsuccess=()=>ok(r.result));const q=d.transaction('pending').objectStore('pending').get('active');const p=await new Promise(ok=>q.onsuccess=()=>ok(q.result));const at=Date.now(),sig=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},p.key,new TextEncoder().encode(JSON.stringify(['otpanda-phone-signin-v1',purpose,id,at])));return {request_id:id,at,signature:btoa(String.fromCharCode(...new Uint8Array(sig))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','')};},{purpose,id:b.requestId});
   const ticket=await(await call('/auth/phone-signin/wait-ticket',await requestSign('ticket'))).json();assert.ok(ticket.ticket,JSON.stringify(ticket));
@@ -99,17 +103,27 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
   await page.waitForFunction(()=>phoneChanges.some(v=>/^\d{6}$/.test(v.number)));
   await page.evaluate(()=>stopPhoneWatch());
   await page.close();page=await ctx.newPage();await page.goto(APP+'/app/');await page.addScriptTag({content:src});
+  if(compiled){await enable();await page.getByRole('button',{name:'Sign in with your phone'}).click();}
   b.number=(await page.evaluate(()=>OTPandaPhoneRequester.create().answer())).number;
   assert.equal((await page.evaluate(()=>OTPandaPhoneRequester.create().resume())).number,b.number);
   const hints=await(await call('/auth/phone-signin/pending',{},bearer)).json();assert.ok(hints.requests.some(r=>r.requestId===b.requestId));
   const restoredChoices=await(await call('/auth/phone-signin/presentation',{request_id:b.requestId},bearer)).json();assert.equal(restoredChoices.choices.length,3);assert.equal(new Set(restoredChoices.choices).size,3);assert.ok(restoredChoices.choices.includes(b.number));assert.deepEqual(Object.keys(restoredChoices).sort(),['choices','expiresAt']);
   assert.deepEqual((await(await call('/auth/phone-signin/presentation',{request_id:b.requestId},bearer)).json()).choices,restoredChoices.choices,'stable decoys prevent intersection leak');
   assert.equal((await call('/auth/phone-signin/presentation',{request_id:b.requestId})).status,401);
+  if(compiled)virtualNow+=61000;
   const decisionHint=next();
   const ch=await(await call('/auth/phone-signin/challenge',{request_id:b.requestId},bearer)).json();
   assert.equal((await call('/auth/phone-signin/decide',{request_id:b.requestId,number:b.number,proof:{kind:'passkey',token:ch.token,response:pass.assertion({expected:ch.options.challenge})},deny:false},bearer)).status,200);
   assert.equal(await decisionHint,'{\"v\":1,\"t\":\"changed\"}');
   ws.close();
+  if(compiled){
+    await page.getByText('Try again',{exact:true}).waitFor({timeout:15000});
+    assert.equal(exchangeResults.length,1);
+    await page.reload();await enable();await page.getByRole('button',{name:'Sign in with your phone'}).click();
+    await page.waitForFunction(()=>OTPandaSession.status()==='restored');
+    assert.equal(exchangeResults.length,2);assert.deepEqual(exchangeResults[0],exchangeResults[1]);
+    assert.equal(await page.evaluate(()=>OTPandaPhoneRequester.create().resume()),null);
+  }else{
   assert.equal((await page.evaluate(()=>OTPandaPhoneRequester.create().resume())).status,'approved');
   const grant=await page.evaluate(()=>OTPandaPhoneRequester.create().claim());
   await page.reload();await page.addScriptTag({content:src});
@@ -128,6 +142,7 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
   const managed=await page.evaluate(()=>OTPandaSession.read('/v1/manage/session'));
   assert.equal(managed.status,200,managed.body);assert.ok(JSON.parse(managed.body).ownerId,managed.body);
   assert.equal(await page.evaluate(()=>OTPandaPhoneRequester.create().resume()),null);
+  }
   const redeemed=await db.prepare('SELECT device_id,delegation_id FROM phone_exchange_outcomes').first();
   await db.prepare("INSERT INTO phone_signin_delegations(delegation_id,request_id,owner_id,generation,approving_kind,approving_credential_id,created_at) SELECT 'orphan-del','orphan-request',owner_id,generation,approving_kind,approving_credential_id,created_at FROM phone_signin_delegations WHERE delegation_id=?1").bind(redeemed.delegation_id).run();
   await db.prepare("INSERT INTO device_sessions(device_id,owner_id,delegation_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT 'orphan-device',owner_id,'orphan-del',generation,'web',created_at,last_used_at,expires_at FROM device_sessions WHERE device_id=?1").bind(redeemed.device_id).run();
