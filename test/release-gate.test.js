@@ -9,7 +9,7 @@ test('release gate bounds fresh observation and read-only live reserve',async()=
  for(const over of [{GITHUB_RUN_ATTEMPT:'2'},{GITHUB_EVENT_NAME:'push'},{RELEASE_FREE_OBSERVATION:''},{GITHUB_SHA:'b'.repeat(40)},{GATE_TEST_NOW:String(now+1800001)}])assert.equal((await run(over)).code,1);
  for(const ob of [{...obs,plan:'workers-paid'},{...obs,at:'bad'},{...obs,writes:75000},{...obs,databases:8},{...obs,reads:-1}])assert.equal((await run({},ob)).code,1);
  mode={writes:41760,reads:1370000};assert.equal((await run()).code,0,'owner-approved current usage has bounded headroom');
- mode={writes:71760};r=await run();assert.equal(r.code,1);assert.match(r.text,/insufficient free reserve: writes/);assert.match(r.text,/\"writes\":71760/);assert.match(r.text,/\"writes\":10000/);
+ mode={writes:71760};r=await run();assert.equal(r.code,1);assert.match(r.text,/insufficient free reserve: writes/);assert.match(r.text,/"writes":71760/);assert.match(r.text,/"writes":10000/);
  mode={writes:70000,reads:3900000};assert.equal((await run()).code,0,'inclusive exact reserve unchanged');
  for(const m of [{denied:true},{bad:true},{noProd:true},{writes:79000},{reads:3999999},{extra:7}]){mode=m;assert.equal((await run()).code,1,JSON.stringify(m));}
  }finally{srv.close();}});
