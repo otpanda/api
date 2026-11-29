@@ -1,0 +1,104 @@
+name: Phone API Worker CPU qualification (dispatch only)
+# Manual, one run at a time. Deploys a throwaway Worker and scratch D1 with synthetic data, measures tail cpuTime per request,
+# deletes both. Never a release event, never production, no user traffic, no billing. Gate and cleanup fail closed.
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: 'Workers plan observed on the authenticated dashboard just now (must be workers-free)'
+        required: true
+      observed_at:
+        description: 'UTC time of that observation, ISO ending in Z'
+        required: true
+      commit:
+        description: 'Exact commit sha under test (must equal the dispatched ref)'
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: otpanda-phone-cpu-qualification
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: github.ref == 'refs/heads/integration/phone-cpu-qualification'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CLOUDFLARE_ACCOUNT_ID: a04834f19f0dfd5dc4eb47515d15478d
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - name: Fail-closed quota and plan gate (read-only)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GATE_PLAN: ${{ inputs.plan }}
+          GATE_OBSERVED_AT: ${{ inputs.observed_at }}
+          GATE_COMMIT: ${{ inputs.commit }}
+        run: node qualification/phone/gate.mjs
+      - name: Create isolated resources, measure and delete
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          config=qualification/phone/wrangler.json
+          name="otpanda-phone-qual-${GITHUB_RUN_ID}"
+          cleanup() {
+            result=$?
+            set +e
+            sleep 10
+            if [ -n "${tailpid:-}" ]; then kill "$tailpid"; wait "$tailpid"; fi
+            node qualification/phone/cleanup.mjs "$GITHUB_RUN_ID" || { echo 'CLEANUP NOT PROVEN'; exit 1; }
+            exit "$result"
+          }
+          trap cleanup EXIT
+          set -e
+          node --no-warnings qualification/phone/seed.mjs
+          npx wrangler d1 create "$name" --config "$config" > qualification/phone/database-create.txt
+          dbid=$(node -e 'const x=require("fs").readFileSync("qualification/phone/database-create.txt","utf8");const m=x.match(/"database_id"\s*:\s*"([0-9a-f-]{36})"/);if(m)process.stdout.write(m[1])')
+          test -n "$dbid"
+          node - "$dbid" "$name" <<'JS'
+          const fs=require('fs'),crypto=require('crypto');
+          const p='qualification/phone/wrangler.json',x=JSON.parse(fs.readFileSync(p));
+          x.name=process.argv[3];
+          x.vars.FIXTURE_PREFIX='qualification-'+crypto.randomBytes(12).toString('hex');
+          x.d1_databases[0].database_id=process.argv[2];
+          x.d1_databases[0].database_name=process.argv[3];
+          fs.writeFileSync(p,JSON.stringify(x,null,2));
+          JS
+          npx wrangler d1 migrations apply "$name" --remote --config "$config"
+          npx wrangler d1 execute "$name" --remote --config "$config" --file qualification/phone/seed.sql
+          npx wrangler deploy --config "$config"
+          npx wrangler tail "$name" --format json > qualification/phone/tail.jsonl 2> qualification/phone/tail-errors.txt &
+          tailpid=$!
+          sleep 12
+          prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/phone/wrangler.json")).vars.FIXTURE_PREFIX)')
+          node --no-warnings qualification/phone/driver.mjs "https://$name.abrahammurciano.workers.dev/$prefix" 3
+          echo 'Measurement finished. Capturing logs, then cleaning up.'
+          sleep 10
+          kill "$tailpid" || true
+          wait "$tailpid" || true
+          tailpid=''
+          node qualification/phone/check.mjs | tee qualification/phone/cpu-summary.json
+      - name: Confirm no scratch resources remain
+        if: always()
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node qualification/phone/cleanup.mjs "$GITHUB_RUN_ID"
+      - name: Preserve synthetic aggregate results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-qualification-results
+          path: |
+            qualification/phone/phone-result.json
+            qualification/phone/cpu-summary.json
+            qualification/phone/tail.jsonl
+            qualification/phone/tail-errors.txt
+          retention-days: 2
