@@ -58,3 +58,28 @@ test('long signup token gets a compact wrapped code style, short codes keep the 
  const tok=signupEmail('otpda_'+'Ab3-_'.repeat(11)).html;assert.ok(tok.includes('max-width:34ch')&&tok.includes('font:700 13px'));assert.ok(tok.includes('otpda_'+'Ab3-_'.repeat(11)));
  const short=signupEmail('482913').html;assert.ok(short.includes('font:700 34px')&&!short.includes('34ch'));
 });
+
+import{shareInviteEmail}from'../src/email-templates.js';
+const TOKEN='SyntheticInviteToken'+'Ab3-_'.repeat(5),LINK='https://otpanda.github.io/app/#/invite/'+TOKEN;
+test('invite email: an Accept anchor opens the validated invite link; no Copy code, no script, no handler',()=>{
+ const m=shareInviteEmail(LINK);
+ const anchors=[...m.html.matchAll(/<a\s[^>]*>([^<]*)<\/a>/g)];
+ assert.equal(anchors.length,1);assert.equal(anchors[0][1],'Accept');
+ assert.equal(/href="([^"]*)"/.exec(anchors[0][0])[1],LINK);
+ assert.ok(/rel="noopener noreferrer"/.test(anchors[0][0]));
+ assert.ok(!/Copy code|Copied|<script|<form|<iframe|<button|\son\w+=|javascript:/i.test(m.html));
+ assert.ok(m.html.includes('Button not working? Open this link in your browser')&&m.html.split(LINK).length===3);
+ assert.ok(!/Select the code and copy it/.test(m.html));
+ assert.ok(m.text.includes(LINK)&&!/Copy code/.test(m.text));
+ assert.ok(m.html.length<14000&&!/\{\{|undefined|null/.test(m.html));
+ for(const phrase of ['3 days','ignore this email','single-use'])assert.ok(m.html.includes(phrase),phrase);
+});
+test('invite email: only the exact invite origin and shape is accepted',()=>{
+ const bad=[LINK+'"><script>',LINK+'?x=1',LINK+' ','http://otpanda.github.io/app/#/invite/'+TOKEN,'https://evil.example/app/#/invite/'+TOKEN,'https://otpanda.github.io.evil.example/app/#/invite/'+TOKEN,'https://otpanda.github.io/app/#/invite/short','javascript:alert(1)','https://otpanda.github.io/app/#/invite/'+'a'.repeat(513),'https://otpanda.github.io/app/#/invite/'+TOKEN+'\n',undefined,{toString:()=>LINK},''];
+ for(const b of bad)assert.throws(()=>shareInviteEmail(b),TypeError,String(b));
+});
+test('OTP and recovery emails keep the Copy code button and have no link',()=>{
+ for(const m of [signupEmail('482913'),googleVerifyEmail('482913'),recoveryEmail('recovery-request',CODE),recoveryEmail('recovery-complete',CODE)]){
+  assert.ok(m.html.includes('Copy code')&&m.html.includes('onclick="'));assert.ok(!/<a |href=/i.test(m.html));
+ }
+});
