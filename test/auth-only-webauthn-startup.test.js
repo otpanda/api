@@ -19,3 +19,7 @@ test('passkey verifier alone keeps the library lazy for other workers',async()=>
  const code=await bundle(new URL('../src/passkey-verifier.js',import.meta.url).pathname);
  assert.doesNotMatch(code,new RegExp('^'+initName(code)+'\\(\\);$','m'));
 });
+test('startup warm-up runs both steps successfully',async()=>{
+ const {warmStartup,startupWarmStatus}=await import('../src/startup-warm.js');
+ assert.deepEqual(await warmStartup(),{webauthn:'ok',webcrypto:'ok'});assert.deepEqual(startupWarmStatus(),{webauthn:'ok',webcrypto:'ok'});
+});

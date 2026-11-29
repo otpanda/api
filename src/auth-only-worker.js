@@ -1,6 +1,7 @@
 // Initialize WebAuthn during isolate startup rather than its first request.
 // Keep request CPU qualification and the separate startup check mandatory.
 import '@simplewebauthn/server';
+import {warmStartup} from './startup-warm.js';
 import {contextCleanupStatus} from './context-config.js';
 import {sharingManagementPaths} from './sharing-routes-http.js';
 // Public auth-only deployment entry. Interactive screens belong to the app.
@@ -20,6 +21,7 @@ import {canonicalAccountEmail} from './account-identity.js';
 import {json} from './sessions.js';
 import {appFailure} from './silent-bridge.js';
 import {createGmailCollectionHost,gmailDevEnabled} from './gmail-source-runtime.js';
+await warmStartup();
 const API='https://otpanda-api.abrahammurciano.workers.dev';
 const paths=new Set([...['begin','scan','challenge','decide','status','answer','claim','pending','presentation','wait-ticket','wait'].map(p=>'/auth/phone-signin/'+p),...['begin','finish'].map(p=>'/v1/manage/local-lock/'+p),...sharingManagementPaths,'/v1/machine/code','/v1/machine/accounts',...['begin','exchange','challenge','renew','logout'].map(p=>'/auth/extension/'+p),...['begin','exchange','challenge','renew','logout'].map(p=>'/auth/desktop/'+p),...['enroll-begin','enroll-finish','enroll-status','adopt-begin','adopt-finish'].map(p=>'/auth/desktop/device-key/'+p),'/v1/manage/entry/domains',
  ...['request','verify','complete-code','complete-begin','complete-finish'].map(p=>'/auth/native/recovery/email/'+p),...['begin','finish'].map(p=>'/v1/manage/google/link/'+p),
