@@ -1,13 +1,21 @@
-// Unmounted android-only device-key routes. No Origin header, no CORS, bearer android access token, exact key sets,
+// Unmounted device-key routes. No Origin header, no CORS, bearer access token of the profile's kind, exact key sets,
 // POST JSON, body <= 4096 bytes. Any guard failure or uncertainty is the opaque 409 {error:'unavailable'}; the only
 // other 409 is {error:'method_exists'} from enroll-begin.
+// Two fixed profiles, chosen by the integrator and validated by identity: android (native bearer, mounted at
+// /v1/manage/device-key/) and desktop (desktop bearer, mounted at /auth/desktop/device-key/). The profile fixes the
+// kind AND the exact path prefix; the enrollment service's validated kind must match it. A token of any other kind
+// (web, extension, or the other device-key kind) never authenticates, whatever path or Origin the request used.
 import{json,takeRateLimit}from'./sessions.js';
 import{createDeviceSessionAuth}from'./device-session-auth.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',NS={'Cache-Control':'no-store'};
 const KEYS={'enroll-begin':['grant','publicJwk'],'enroll-finish':['grant','signature','token'],'enroll-status':['digest'],'adopt-begin':['digest'],'adopt-finish':['digest','signature','token']};
-const paths=new Map(Object.keys(KEYS).map(k=>['/v1/manage/device-key/'+k,k]));
-export function createDeviceKeyHttp({db,sessions,enrollment,keys,clock=Date.now}={}){
- const auth=createDeviceSessionAuth({sessions,native:true});
+// The ONLY two valid profiles; both fields fixed here, never taken from a request or caller-built object.
+export const DEVICE_KEY_PROFILES=Object.freeze({android:Object.freeze({kind:'android',prefix:'/v1/manage/device-key/'}),desktop:Object.freeze({kind:'desktop',prefix:'/auth/desktop/device-key/'})});
+export function createDeviceKeyHttp({db,sessions,enrollment,keys,clock=Date.now,profile=DEVICE_KEY_PROFILES.android}={}){
+ if(profile!==DEVICE_KEY_PROFILES.android&&profile!==DEVICE_KEY_PROFILES.desktop)throw new TypeError('Known device-key profile required');
+ if(enrollment?.kind!==profile.kind)throw new TypeError('Enrollment kind must match the route profile');
+ const auth=createDeviceSessionAuth(profile.kind==='desktop'?{sessions,desktop:true}:{sessions,native:true});
+ const paths=new Map(Object.keys(KEYS).map(k=>[profile.prefix+k,k]));
  return{async fetch(request,{clientAddress}={}){
   const url=new URL(request.url),op=paths.get(url.pathname);
   if(url.origin!==API||!op)return json({error:'not_found'},404,NS);

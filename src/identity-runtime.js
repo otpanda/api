@@ -38,7 +38,7 @@ import {AssignmentIntents} from './assignment-intents.js';
 import {createAssignmentIntentHttp} from './assignment-intent-http.js';
 import {RuleIntents} from './rule-intents.js';
 import {createRuleIntentHttp} from './rule-intent-http.js';
-import {createDeviceKeyHttp} from './device-key-http.js';
+import {createDeviceKeyHttp,DEVICE_KEY_PROFILES} from './device-key-http.js';
 import {createApprovalsHttp,APPROVAL_PATHS} from './approvals-http.js';
 import {EnrolledApprovals} from './enrolled-approvals.js';
 import {GoogleDeviceEnrollment} from './google-device-enrollment.js';
@@ -138,10 +138,15 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
  const entryManage=lazyHttp(()=>createEntryManageHttp({db,sessions,clock,native:nativeOn}));
  const realtimeExtensionHttp=realtime?.extensionLimiter&&extensionHttp?createRealtimeHttp({db,sessions,limiter:realtime.extensionLimiter,connect:realtime.connect,extension:true,extensionOrigins:extension.origins??[],clock}):undefined;
  const realtimeHttp=realtime?createRealtimeHttp({db,sessions,limiter:realtime.limiter,connect:realtime.connect,native:nativeOn,clock}):undefined;
- const deviceKey=lazyHttp(()=>createDeviceKeyHttp({db,sessions,enrollment:new GoogleDeviceEnrollment(db,{clock}),keys:new DurableDeviceKeys(db,{clock}),clock}));
+ const deviceKey=lazyHttp(()=>createDeviceKeyHttp({db,sessions,enrollment:new GoogleDeviceEnrollment(db,{clock,kind:'android'}),keys:new DurableDeviceKeys(db,{clock}),clock,profile:DEVICE_KEY_PROFILES.android}));
+ // Desktop device-key enrollment: dedicated desktop-prefixed routes with their own desktop-scoped handler and service,
+ // mounted unconditionally like the rest of /auth/desktop/ and structurally independent of the android flag. The bearer
+ // kind is validated inside this handler; a request never picks the kind by path, body or Origin.
+ const desktopDeviceKey=lazyHttp(()=>createDeviceKeyHttp({db,sessions,enrollment:new GoogleDeviceEnrollment(db,{clock,kind:'desktop'}),keys:new DurableDeviceKeys(db,{clock}),clock,profile:DEVICE_KEY_PROFILES.desktop}));
  const approvals=lazyHttp(()=>createApprovalsHttp({db,sessions,approvals:new EnrolledApprovals(db,{clock,keys:new DurableDeviceKeys(db,{clock})}),clock}));
  const approvalPaths=new Set(APPROVAL_PATHS);
  const deviceKeyPaths=new Set(['enroll-begin','enroll-finish','enroll-status','adopt-begin','adopt-finish'].map(p=>'/v1/manage/device-key/'+p));
+ const desktopDeviceKeyPaths=new Set(['enroll-begin','enroll-finish','enroll-status','adopt-begin','adopt-finish'].map(p=>'/auth/desktop/device-key/'+p));
  const ruleIntentPaths=new Set(['begin','finish','status'].map(p=>'/v1/manage/rule-intent/'+p));
  const assignmentPaths=new Set(['begin','finish','status'].map(p=>'/v1/manage/assignment/'+p));
  const sharingHttp=lazyHttp(()=>{
@@ -158,6 +163,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
    if(url.pathname.startsWith('/v1/manage/sharing/')||url.pathname.startsWith('/v1/manage/machine/')||url.pathname==='/v1/machine/code'){handler=sharingHttp;if(!handler)return json({error:'not_found'},404);}
    else if(['/auth/extension/realtime/ticket','/auth/extension/realtime'].includes(url.pathname)){handler=realtimeExtensionHttp;if(!handler)return json({error:'not_found'},404);}
    else if(url.pathname.startsWith('/auth/extension/')){handler=extensionHttp;if(!handler)return json({error:'not_found'},404);}
+   else if(desktopDeviceKeyPaths.has(url.pathname))handler=desktopDeviceKey;
    else if(url.pathname.startsWith('/auth/desktop/'))handler=desktopHttp;
    else if(nativePaths.has(url.pathname)){if(!nativeOn)return json({error:'not_found'},404);handler=nativeHttp;}
    else if(approvalPaths.has(url.pathname)){if(!nativeOn)return json({error:'not_found'},404);handler=approvals;}
