@@ -27,9 +27,9 @@ function parameters(data){
 async function boundedText(request,max){const reader=request.body?.getReader();if(!reader)return '';const chunks=[];let size=0;try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();return undefined;}chunks.push(value);}return new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(chunks.flatMap(c=>Array.from(c))));}catch{return undefined;}finally{reader.releaseLock();}}
 // Error UI belongs to the app origin. This fixed static page loads no old auth
 // script, so a legacy failure cannot clear the shared session hint or retry-loop.
-function html(){return new Response(null,{status:303,headers:{...securityHeaders,Location:REDIRECT+'restore-interrupted.html'}});}
+function restoreFailure(){return new Response(null,{status:303,headers:{...securityHeaders,Location:REDIRECT+'restore-interrupted.html'}});}
 // A duplicate attempt cookie must never fall through to a legacy cookie.
-function interrupted(p){return p.modern?appFailure(p.state,'restart'):html('<h1>Sign-in was interrupted</h1><p>Return to OTPanda to try again.</p>',403);}
+function interrupted(p){return p.modern?appFailure(p.state,'restart'):restoreFailure();}
 function restoreCsrf(request,state){const name=csrfCookie(state),present=(request.headers.get('cookie')??'').split(';').some(v=>v.trim().split('=')[0]===name);return readCookie(request,present?name:CSRF);}
 export function createBrowserSessionHttp({sessions,exchanges,renewals,db,clock=Date.now}={}){
  if(!sessions||!exchanges||!db)throw new TypeError('Session dependencies required');
@@ -89,17 +89,17 @@ export function createBrowserSessionHttp({sessions,exchanges,renewals,db,clock=D
    return result?json(result,200,cors):json({error:'invalid_grant'},401,cors);
   }
   if(request.method==='GET'){
-   const p=parameters(url.searchParams);if(!p||url.searchParams.has('csrf'))return html('<h1>Invalid restoration request</h1>',400);
+   const p=parameters(url.searchParams);if(!p||url.searchParams.has('csrf'))return restoreFailure();
    // Bound abandoned cookies without deleting another tab's in-flight attempt.
    const names=attemptNames(request);if(!names.has(csrfCookie(p.state))&&names.size>=MAX_RESTORE_ATTEMPTS)return interrupted(p);
    const csrf=generateAccessToken().token;
    // All interpolated query values have narrow alphabets or a fixed constant.
    return silentPost('/auth/restore',{challenge:p.challenge,state:p.state,redirect_uri:REDIRECT,csrf,...(p.modern?{restore_v:'1'}:{})},{'Set-Cookie':cookie(csrfCookie(p.state),csrf,300)});
   }
-  if(origin!==API||url.search||request.headers.get('content-type')!=='application/x-www-form-urlencoded')return html('<h1>Request not allowed</h1>',403);
-  const text=await boundedText(request,2048);if(text===undefined)return html('<h1>Invalid request</h1>',400);
+  if(origin!==API||url.search||request.headers.get('content-type')!=='application/x-www-form-urlencoded')return restoreFailure();
+  const text=await boundedText(request,2048);if(text===undefined)return restoreFailure();
   const data=new URLSearchParams(text),p=parameters(data),csrf=p?restoreCsrf(request,p.state):undefined;
-  if(!p)return html('<h1>Invalid restoration request</h1>',400);
+  if(!p)return restoreFailure();
   // Fixed app destination only. The app must independently bind state before retrying.
   // No refresh rotation, deletion, or grant minting occurs on this branch.
   if(data.getAll('csrf').length!==1||!csrf||csrf.length>200||data.get('csrf')!==csrf)return interrupted(p);
