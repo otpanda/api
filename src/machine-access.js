@@ -3,6 +3,7 @@ import { opaqueDigest, json, hashText, takeRateLimit } from './sessions.js';
 import { bearerToken, unauthorized } from './http.js';
 import { EntryTotpGenerator } from './totp-seeds.js';
 import { SESSION_METHOD_JOIN as MJ, SESSION_METHOD_ACTIVE as MA } from './session-method.js';
+import { mailboxKey } from './account-identity.js';
 
 // Account sharing grants and machine profiles. Every decision is a live query;
 // nothing about entries, grants or lists is cached in a token.
@@ -89,7 +90,7 @@ export class MachineAccess {
     const r = await this.db.prepare('UPDATE sharing_contacts SET removed_at=COALESCE(removed_at,?6) WHERE owner_id=?1 AND contact_ref=?5 AND ' + guarded(0, v.kind)).bind(...g, ref, now).run();
     return r.meta.changes >= 1;
   }
-  async #grant(viewer, granteeId, { mode, entryIds = [], canDelegate = false }, now, existingOnly) {
+  async #grant(viewer, granteeId, { mode, entryIds = [], canDelegate = false }, now, existingOnly, expectKey = null) {
     const v = viewerOf(viewer); id(granteeId);
     if (v.ownerId === granteeId || typeof canDelegate !== 'boolean' || !Number.isSafeInteger(now)) throw new TypeError('Distinct grantee, explicit delegation flag and clock required');
     const list = selector(mode, entryIds), g = guardArgs(v, now), nonce = crypto.randomUUID();
@@ -98,8 +99,8 @@ export class MachineAccess {
     // The final assert also requires that this batch wrote the grant row (a per-call random write_nonce, not a timestamp), so a refused
     // upsert can never leave an existing grant with a wiped list. (an existing grant, its list, outbox hints and revision bumps are left exactly as they were).
     const results = await this.#atomic([
-      this.db.prepare(`INSERT INTO access_grants (grant_id,owner_id,grantee_id,mode,can_delegate,created_at,granted_at,write_nonce) SELECT ?1,?2,?3,?4,?5,?9,?9,?1 WHERE ${guarded(5, v.kind)} AND EXISTS (SELECT 1 FROM accounts WHERE owner_id=?3) AND (?10=0 OR (?10=1 AND EXISTS (SELECT 1 FROM access_grants WHERE owner_id=?2 AND grantee_id=?3 AND revoked_at IS NULL)) OR (?10=2 AND EXISTS (SELECT 1 FROM sharing_contacts WHERE owner_id=?2 AND contact_id=?3 AND removed_at IS NULL))) ON CONFLICT(owner_id,grantee_id) DO UPDATE SET mode=excluded.mode,can_delegate=excluded.can_delegate,created_at=excluded.created_at,write_nonce=excluded.write_nonce,granted_at=CASE WHEN access_grants.revoked_at IS NOT NULL OR (access_grants.can_delegate=0 AND excluded.can_delegate=1) THEN excluded.granted_at ELSE access_grants.granted_at END,revoked_at=NULL`)
-        .bind(nonce, v.ownerId, granteeId, mode, canDelegate ? 1 : 0, ...g, existingOnly),
+      this.db.prepare(`INSERT INTO access_grants (grant_id,owner_id,grantee_id,mode,can_delegate,created_at,granted_at,write_nonce) SELECT ?1,?2,?3,?4,?5,?9,?9,?1 WHERE ${guarded(5, v.kind)} AND EXISTS (SELECT 1 FROM accounts WHERE owner_id=?3) AND (?11 IS NULL OR EXISTS (SELECT 1 FROM account_mailbox_keys WHERE owner_id=?3 AND mailbox_key=?11)) AND (?10=0 OR (?10=1 AND EXISTS (SELECT 1 FROM access_grants WHERE owner_id=?2 AND grantee_id=?3 AND revoked_at IS NULL)) OR (?10=2 AND EXISTS (SELECT 1 FROM sharing_contacts WHERE owner_id=?2 AND contact_id=?3 AND removed_at IS NULL))) ON CONFLICT(owner_id,grantee_id) DO UPDATE SET mode=excluded.mode,can_delegate=excluded.can_delegate,created_at=excluded.created_at,write_nonce=excluded.write_nonce,granted_at=CASE WHEN access_grants.revoked_at IS NOT NULL OR (access_grants.can_delegate=0 AND excluded.can_delegate=1) THEN excluded.granted_at ELSE access_grants.granted_at END,revoked_at=NULL`)
+        .bind(nonce, v.ownerId, granteeId, mode, canDelegate ? 1 : 0, ...g, existingOnly, expectKey),
       this.db.prepare('DELETE FROM access_grant_entries WHERE grant_id=(SELECT grant_id FROM access_grants WHERE owner_id=?1 AND grantee_id=?2 AND write_nonce=?7) AND ' + guarded(2, v.kind)).bind(v.ownerId, granteeId, ...g, nonce),
       ...list.map(e => this.db.prepare('INSERT INTO access_grant_entries (grant_id,entry_id) SELECT g.grant_id,e.entry_id FROM access_grants g JOIN entries e ON e.owner_id=g.owner_id AND e.entry_id=?3 WHERE g.owner_id=?1 AND g.grantee_id=?2 AND g.write_nonce=?8 AND ' + guarded(3, v.kind)).bind(v.ownerId, granteeId, e, ...g, nonce)),
       // Every successful grant write conservatively advances the durable
@@ -112,6 +113,7 @@ export class MachineAccess {
       this.db.prepare('INSERT INTO tx_assert SELECT CASE WHEN ' + guarded(3, v.kind) + ' AND (SELECT count(*) FROM access_grant_entries WHERE grant_id=(SELECT grant_id FROM access_grants WHERE owner_id=?1 AND grantee_id=?2 AND revoked_at IS NULL))=?3 AND (SELECT write_nonce FROM access_grants WHERE owner_id=?1 AND grantee_id=?2 AND revoked_at IS NULL)=?8 THEN 1 ELSE 0 END').bind(v.ownerId, granteeId, list.length, ...g, nonce)]);
     if (results) return true;
     if (!await this.#live(v, now)) return false;
+    if (expectKey !== null && !await this.db.prepare('SELECT 1 AS x FROM account_mailbox_keys WHERE owner_id=?1 AND mailbox_key=?2').bind(granteeId, expectKey).first()) return false;
     if (existingOnly === 2 && !await this.db.prepare('SELECT 1 AS x FROM sharing_contacts WHERE owner_id=?1 AND contact_id=?2 AND removed_at IS NULL').bind(v.ownerId, granteeId).first()) return false;
     if (existingOnly === 1 && !await this.db.prepare('SELECT 1 AS x FROM access_grants WHERE owner_id=?1 AND grantee_id=?2 AND revoked_at IS NULL').bind(v.ownerId, granteeId).first()) return false;
     throw new TypeError('Entries must belong to the owner');
@@ -124,13 +126,13 @@ export class MachineAccess {
 
   // ---- invitation links ----
   // Owner creates; nothing is granted until a signed-in different account accepts. Returns the raw token once.
-  async createInvite(viewer, { mode, entryIds = [], canDelegate = false }, ttlMs, now = Date.now()) {
+  async createInvite(viewer, { mode, entryIds = [], canDelegate = false, recipientEmail = null }, ttlMs, now = Date.now()) {
     const v = viewerOf(viewer);
-    if (typeof canDelegate !== 'boolean' || !Number.isSafeInteger(ttlMs) || ttlMs < 60000 || ttlMs > 7 * 86400000 || !Number.isSafeInteger(now)) throw new TypeError('Explicit delegation flag, bounded lifetime and clock required');
+    if (typeof canDelegate !== 'boolean' || !Number.isSafeInteger(ttlMs) || ttlMs < 60000 || ttlMs > 7 * 86400000 || !Number.isSafeInteger(now) || (recipientEmail !== null && typeof recipientEmail !== 'string')) throw new TypeError('Explicit delegation flag, bounded lifetime and clock required');
     const list = selector(mode, entryIds), t = generateAccessToken(), g = guardArgs(v, now);
     const results = await this.#atomic([
-      // At most 20 open invites per owner.
-      this.db.prepare('INSERT INTO access_invites (invite_id,token_digest,owner_id,mode,can_delegate,created_at,expires_at) SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE (SELECT count(*) FROM access_invites WHERE owner_id=?3 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at>?6)<20 AND ' + guarded(7, v.kind)).bind(t.tokenId, Array.from(await digestSecret(t.secret)), v.ownerId, mode, canDelegate ? 1 : 0, now, now + ttlMs, ...g),
+      // At most 20 open invites per owner. recipient_email binds a mailed invite to that mailbox (typed-email share).
+      this.db.prepare('INSERT INTO access_invites (invite_id,token_digest,owner_id,mode,can_delegate,created_at,expires_at,recipient_email) SELECT ?1,?2,?3,?4,?5,?6,?7,?8 WHERE (SELECT count(*) FROM access_invites WHERE owner_id=?3 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at>?6)<20 AND ' + guarded(8, v.kind)).bind(t.tokenId, Array.from(await digestSecret(t.secret)), v.ownerId, mode, canDelegate ? 1 : 0, now, now + ttlMs, recipientEmail, ...g),
       ...list.map(e => this.db.prepare('INSERT INTO access_invite_entries (invite_id,entry_id) SELECT i.invite_id,e.entry_id FROM access_invites i JOIN entries e ON e.owner_id=i.owner_id AND e.entry_id=?3 WHERE i.invite_id=?1 AND i.owner_id=?2 AND ' + guarded(3, v.kind)).bind(t.tokenId, v.ownerId, e, ...g)),
       this.db.prepare('INSERT INTO tx_assert SELECT CASE WHEN ' + guarded(3, v.kind) + ' AND EXISTS (SELECT 1 FROM access_invites WHERE invite_id=?1 AND owner_id=?2) AND (SELECT count(*) FROM access_invite_entries WHERE invite_id=?1)=?3 THEN 1 ELSE 0 END').bind(t.tokenId, v.ownerId, list.length, ...g)]);
     if (results) return { token: t.token, inviteId: t.tokenId, expiresAt: now + ttlMs };
@@ -150,18 +152,39 @@ export class MachineAccess {
     const r = await this.db.prepare('UPDATE access_invites SET revoked_at=COALESCE(revoked_at,?3) WHERE invite_id=?1 AND owner_id=?2 AND accepted_at IS NULL AND ' + guarded(3, v.kind)).bind(id(inviteId), v.ownerId, now, ...guardArgs(v, now)).run();
     return r.meta.changes >= 1;
   }
+  // Typed-email share (user decision 2026-11-28): an address holding an account gets an immediate grant
+  // (same upsert semantics as invite accept; the recipient can always remove it). Any other address gets a
+  // single-use invite bound to that mailbox; acceptance requires an account holding it (signup first is fine).
+  async shareToEmail(viewer, { mode, entryIds = [], canDelegate = false, email }, ttlMs, now = Date.now()) {
+    const v = viewerOf(viewer), key = mailboxKey(email);
+    const found = await this.db.prepare('SELECT owner_id FROM account_mailbox_keys WHERE mailbox_key=?1').bind(key).first();
+    if (found && found.owner_id !== v.ownerId) {
+      const ok = await this.#grant(v, found.owner_id, { mode, entryIds, canDelegate }, now, 0, key);
+      if (!ok) { /* mailbox moved between lookup and write: fall through to a mailbox-bound invite, never a grant to the wrong account */ return this.#emailInvite(v, { mode, entryIds, canDelegate }, key, ttlMs, now); }
+      // Remember the recipient, mirroring invite accept (best effort once the grant exists).
+      await this.db.prepare('INSERT INTO sharing_contacts (owner_id,contact_id,contact_ref,created_at) SELECT ?1,?2,lower(hex(randomblob(16))),?3 WHERE EXISTS (SELECT 1 FROM access_grants WHERE owner_id=?1 AND grantee_id=?2 AND revoked_at IS NULL) ON CONFLICT(owner_id,contact_id) DO UPDATE SET removed_at=NULL').bind(v.ownerId, found.owner_id, now).run().catch(() => undefined);
+      return { delivered: 'account' };
+    }
+    return this.#emailInvite(v, { mode, entryIds, canDelegate }, key, ttlMs, now);
+  }
+  async #emailInvite(v, terms, key, ttlMs, now) {
+    const inv = await this.createInvite(v, { ...terms, recipientEmail: key }, ttlMs, now);
+    return inv ? { delivered: 'email', ...inv, email: key } : undefined;
+  }
   // The recipient session must be live; the invite is consumed and the grant written in one batch.
   async acceptInvite(viewer, token, now = Date.now()) {
     const v = viewerOf(viewer);
     const parsed = await opaqueDigest(token); if (!parsed || !Number.isSafeInteger(now)) return undefined;
-    const row = await this.db.prepare('SELECT invite_id,token_digest,owner_id,mode,can_delegate FROM access_invites WHERE invite_id=?1').bind(parsed.id).first();
+    const row = await this.db.prepare('SELECT invite_id,token_digest,owner_id,mode,can_delegate,recipient_email FROM access_invites WHERE invite_id=?1').bind(parsed.id).first();
     if (!row || !timingSafeEqual(parsed.digest, new Uint8Array(row.token_digest)) || row.owner_id === v.ownerId) return undefined;
+    // Mailbox-bound invite: only an account holding that mailbox may accept.
+    if (row.recipient_email && !await this.db.prepare('SELECT 1 AS x FROM account_mailbox_keys WHERE owner_id=?1 AND mailbox_key=?2').bind(v.ownerId, row.recipient_email).first()) return undefined;
     const g = guardArgs(v, now), digest = Array.from(parsed.digest), nonce = crypto.randomUUID();
     // Every dependent statement is bound to this attempt's unpredictable nonce, written by the consuming UPDATE only.
     // A replay of an already-consumed invite never matches, whatever the clock says.
     const mine = 'i.invite_id=?1 AND i.accepted_by=?2 AND i.accept_nonce=?5 AND i.revoked_at IS NULL';
     const results = await this.#atomic([
-      this.db.prepare('UPDATE access_invites SET accepted_by=?2,accepted_at=?3,accept_nonce=?5 WHERE invite_id=?1 AND token_digest=?4 AND accepted_at IS NULL AND accept_nonce IS NULL AND revoked_at IS NULL AND expires_at>?3 AND owner_id<>?2 AND ' + guarded(5, v.kind)).bind(row.invite_id, v.ownerId, now, digest, nonce, ...g),
+      this.db.prepare('UPDATE access_invites SET accepted_by=?2,accepted_at=?3,accept_nonce=?5 WHERE invite_id=?1 AND token_digest=?4 AND accepted_at IS NULL AND accept_nonce IS NULL AND revoked_at IS NULL AND expires_at>?3 AND owner_id<>?2 AND (recipient_email IS NULL OR EXISTS (SELECT 1 FROM account_mailbox_keys WHERE owner_id=?2 AND mailbox_key=recipient_email)) AND ' + guarded(5, v.kind)).bind(row.invite_id, v.ownerId, now, digest, nonce, ...g),
       this.db.prepare(`INSERT INTO access_grants (grant_id,owner_id,grantee_id,mode,can_delegate,created_at,granted_at,write_nonce) SELECT ?4,i.owner_id,?2,i.mode,i.can_delegate,?3,?3,?5 FROM access_invites i WHERE ${mine} ON CONFLICT(owner_id,grantee_id) DO UPDATE SET mode=excluded.mode,can_delegate=excluded.can_delegate,created_at=excluded.created_at,write_nonce=excluded.write_nonce,granted_at=CASE WHEN access_grants.revoked_at IS NOT NULL OR (access_grants.can_delegate=0 AND excluded.can_delegate=1) THEN excluded.granted_at ELSE access_grants.granted_at END,revoked_at=NULL`).bind(row.invite_id, v.ownerId, now, crypto.randomUUID(), nonce),
       this.db.prepare(`DELETE FROM access_grant_entries WHERE grant_id=(SELECT g.grant_id FROM access_grants g JOIN access_invites i ON i.owner_id=g.owner_id AND g.grantee_id=i.accepted_by WHERE ${mine} AND g.write_nonce=?5)`).bind(row.invite_id, v.ownerId, now, null, nonce),
       this.db.prepare(`INSERT INTO access_grant_entries (grant_id,entry_id) SELECT g.grant_id,n.entry_id FROM access_invites i JOIN access_invite_entries n ON n.invite_id=i.invite_id JOIN entries e ON e.entry_id=n.entry_id AND e.owner_id=i.owner_id JOIN access_grants g ON g.owner_id=i.owner_id AND g.grantee_id=i.accepted_by WHERE ${mine} AND g.write_nonce=?5`).bind(row.invite_id, v.ownerId, now, null, nonce),

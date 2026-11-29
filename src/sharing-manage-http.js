@@ -1,5 +1,6 @@
 import { json, takeRateLimit } from './sessions.js';
 import { createDeviceSessionAuth } from './device-session-auth.js';
+import { mailboxKey } from './account-identity.js';
 const API = 'https://otpanda-api.abrahammurciano.workers.dev', APP = 'https://otpanda.github.io', cors = { 'Access-Control-Allow-Origin': APP, Vary: 'Origin' };
 const ID = /^[A-Za-z0-9_-]{1,128}$/, TOKEN = /^[A-Za-z0-9_-]{32,512}$/;
 const MODES = ['all', 'allow', 'deny'];
@@ -13,6 +14,9 @@ const TERMS = b => MODES.includes(b.mode) && IDS(b.entryIds) && typeof b.canDele
 // raw machine and invite tokens are returned once, in a no-store response body.
 const ROUTES = {
   '/v1/manage/sharing/invite/create': { keys: 'canDelegate,entryIds,mode,ttlSeconds', ok: b => TERMS(b) && LIVE(b) && Number.isSafeInteger(b.ttlSeconds) },
+  // Typed-email share (user decision 2026-11-28): existing account gets an immediate grant, any other address a
+  // mailbox-bound single-use invite mail. The response is identical either way: no account-existence signal.
+  '/v1/manage/sharing/share-by-email': { keys: 'canDelegate,email,entryIds,mode', ok: b => TERMS(b) && LIVE(b) && typeof b.email === 'string' && b.email.length <= 320 },
   '/v1/manage/sharing/invite/list': {keys:'',ok:()=>true},
   '/v1/manage/sharing/invite/revoke': { keys: 'inviteId', ok: b => ID.test(b.inviteId ?? '') },
   '/v1/manage/sharing/invite/accept': { keys: 'token', ok: b => TOKEN.test(b.token ?? '') },
@@ -31,7 +35,7 @@ const ROUTES = {
 export const sharingManagementPaths=Object.freeze(Object.keys(ROUTES));
 // Same transport rules as entry-manage-http: web bearer with Origin = app, or (native) Android bearer with no
 // Origin and exact application/json. POST only, no query string, 4096-byte body, exact key sets, 30/min per owner.
-export function createSharingManageHttp({ db, access, sessions, clock = Date.now, native = false } = {}) {
+export function createSharingManageHttp({ db, access, sessions, clock = Date.now, native = false, deliver } = {}) {
   const webAuth = createDeviceSessionAuth({ sessions }), androidAuth = native ? createDeviceSessionAuth({ sessions, native: true }) : undefined;
   return { async fetch(request) {
     const url = new URL(request.url), route = ROUTES[url.pathname];
@@ -63,6 +67,20 @@ export function createSharingManageHttp({ db, access, sessions, clock = Date.now
         case '/v1/manage/sharing/invite/create': {
           const r = await access.createInvite(viewer, { mode: body.mode, entryIds: body.entryIds, canDelegate: body.canDelegate }, body.ttlSeconds * 1000, now);
           return r ? reply(r) : notFound();
+        }
+        case '/v1/manage/sharing/share-by-email': {
+          let key;
+          try { key = mailboxKey(body.email); } catch { return reply({ error: 'invalid_request' }, 400); }
+          // Bounded per owner and per addressed mailbox, applied identically on both branches.
+          for (const [k, limit] of [['share-email:owner:' + viewer.ownerId, 20], ['share-email:rcpt:' + key, 3]]) {
+            const r = await takeRateLimit(db, k, { now, limit, windowMs: 86400000 });
+            if (!r.allowed) return reply({ error: 'rate_limited' }, 429, { 'Retry-After': String(r.retryAfter) });
+          }
+          const r = await access.shareToEmail(viewer, { mode: body.mode, entryIds: body.entryIds, canDelegate: body.canDelegate, email: body.email }, 3 * 86400000, now);
+          if (!r) return notFound();
+          // Uniform success; mailed delivery is best effort (the UI already says delivery is not guaranteed).
+          if (r.delivered === 'email' && typeof deliver === 'function') await deliver({ kind: 'share-invite', to: r.email, token: r.token, expiresAt: r.expiresAt }).catch(() => false);
+          return reply({ ok: true });
         }
         case '/v1/manage/sharing/invite/list': return reply({invites:await access.listInvites(viewer,now)});
         case '/v1/manage/sharing/invite/revoke': return (await access.revokeInvite(viewer, body.inviteId, now)) ? reply({ ok: true }) : notFound();

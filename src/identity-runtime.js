@@ -69,7 +69,7 @@ import {createForegroundDrain} from './realtime-foreground.js';
 // Each unrelated HTTP service is built on its first route use. Configuration
 // gates that must fail during startup (extension/batch) remain eager below.
 
-export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestKey,loadCodeKeys,templateSecret=null,templateKeyring=null,context={},deliverRecoveryMail,realtime,native,extension,batch,clock=Date.now}={}) {
+export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestKey,loadCodeKeys,templateSecret=null,templateKeyring=null,context={},deliverRecoveryMail,deliverShareMail,realtime,native,extension,batch,clock=Date.now}={}) {
  if(!rawDb||typeof trustedRequestKey!=='function')throw new TypeError('Trusted runtime configuration required');
  // With realtime configured every query of this isolate is counted, so a post-write drain can only spend what the request left of the
  // Free plan's 50 queries per invocation. Without realtime the database object is used untouched.
@@ -142,7 +142,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
  const assignmentPaths=new Set(['begin','finish','status'].map(p=>'/v1/manage/assignment/'+p));
  const sharingHttp=lazyHttp(()=>{
   const access=new MachineAccess(db),reader={async read(...args){const e=await encrypted();return new MachineReader({access,sources:e.sources,seeds:e.seeds,clock}).read(...args);}};
-  return createSharingRoutesHttp({db,access,reader,sessions,clock,native:nativeOn});
+  return createSharingRoutesHttp({db,access,reader,sessions,clock,native:nativeOn,deliver:deliverShareMail});
  });
  const readPaths=new Set(['/v1/manage/session','/v1/manage/entries','/v1/manage/active-codes','/v1/manage/unassigned','/v1/manage/unassigned-context','/v1/manage/sources']);
  const loginPaths=new Set(['/auth/login/start','/auth/login/verify','/auth/login/complete']);
