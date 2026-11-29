@@ -1,4 +1,7 @@
+/* global OTPandaPhoneRequester, OTPandaSession */
 import {createAuthOnlyWorker} from '../src/auth-only-worker.js';
+// Opt-in joined qualification: requires the app checkout and an installed Chromium/Playwright.
+// Run with the two explicit environment paths above. Not part of the standalone API suite.
 // Mounted phone sign-in flow against a REAL workerd D1 binding (wrangler
 // getPlatformProxy, local): all migrations (incl. 0075) applied through the
 // real migration runner, owner bootstrapped through the REAL signup/session
@@ -15,10 +18,10 @@ import {PasskeySignupService} from '../src/passkey-signup.js';
 import {DeviceSessionService} from '../src/device-sessions.js';
 import {pkceChallenge} from '../src/browser-exchanges.js';
 import {base64urlEncode,base64urlDecode} from '../src/tokens.js';
-import {authenticator} from './passkey-fixture.js';
+import {authenticator} from '../test/passkey-fixture.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',CALLBACK='https://otpanda.github.io/app/';
 async function d1(){
- const proxy=await getPlatformProxy({configPath:new URL('./wrangler-test.json',import.meta.url).pathname,persist:{path:'/tmp/d1proxy/.state-'+process.pid+'-'+Date.now()}});
+ const proxy=await getPlatformProxy({configPath:new URL('../test/wrangler-test.json',import.meta.url).pathname,persist:{path:'/tmp/d1proxy/.state-'+process.pid+'-'+Date.now()}});
  const db=proxy.env.DB;
  for(const file of readdirSync(new URL('../migrations/',import.meta.url)).sort()){
   const lines=readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8').split('\n').map(l=>l.replace(/\s--.*$/,'')).filter(l=>!/\bPRAGMA\b/i.test(l)&&l.trim()&&!l.trim().startsWith('--'));
@@ -49,7 +52,9 @@ async function ownerWeb(db){
 }
 
 test('actual Chromium durable requester through outer Worker and real localD1',async()=>{
- const {chromium}=await import('/downloads/otpanda/browser-check/node_modules/playwright/index.mjs');
+ const client=process.env.OTPANDA_CLIENT_SOURCE,playwright=process.env.OTPANDA_PLAYWRIGHT_MODULE;
+ assert.ok(client&&playwright,'Set OTPANDA_CLIENT_SOURCE to the app checkout and OTPANDA_PLAYWRIGHT_MODULE to the installed Playwright module for this opt-in joined qualification');
+ const {chromium}=await import(playwright);
  const {proxy,db}=await d1();const browser=await chromium.launch({headless:true});
  try{
   const {web,pass}=await ownerWeb(db);const http=createAuthOnlyWorker(),yes={limit:async()=>({success:true})};
@@ -64,7 +69,7 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
    const r=route.request();const res=await forward(new Request(r.url(),{method:r.method(),headers:{...r.headers(),'CF-Connecting-IP':'192.0.2.23'},...(r.postData()?{body:r.postData()}:{} )}));
    await route.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body:Buffer.from(await res.arrayBuffer())});
   });
-  const src=readFileSync('/tmp/app-phone-requester/tool/phone-signin-requester.js','utf8');
+  const src=readFileSync(client+'/tool/phone-signin-requester.js','utf8');
   let page=await ctx.newPage();await page.goto(APP+'/app/');await page.addScriptTag({content:src});
   const b=await page.evaluate(()=>OTPandaPhoneRequester.create().start());const qr=JSON.parse(b.qr);
   assert.equal((await call('/auth/phone-signin/scan',{request_id:b.requestId,rendezvous:qr[3]},bearer)).status,200);
@@ -79,7 +84,7 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
   await page.reload();await page.addScriptTag({content:src});
   assert.deepEqual(await page.evaluate(()=>OTPandaPhoneRequester.create().claim()),grant,'retry after full reload settles same exact grant');
   // Actual production bootstrap consumer adopts the requester claim itself.
-  await page.addScriptTag({content:readFileSync('/tmp/app-phone-requester/tool/session-bootstrap.js','utf8')});
+  await page.addScriptTag({content:readFileSync(client+'/tool/session-bootstrap.js','utf8')});
   await page.evaluate(async()=>{await OTPandaSession.ready;await OTPandaSession.phoneClaim();});
   assert.equal(await page.evaluate(()=>OTPandaSession.status()),'restored');
   const managed=await page.evaluate(()=>OTPandaSession.read('/v1/manage/session'));

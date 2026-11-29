@@ -1,3 +1,4 @@
+/* global OTPandaPhoneRequester, OTPandaSession, phoneChanges, stopPhoneWatch, document */
 import {PhoneSigninService} from '../src/phone-signin.js';
 import {cleanupIdentity} from '../src/identity-cleanup.js';
 import {createAuthOnlyWorker} from '../src/auth-only-worker.js';
@@ -17,10 +18,10 @@ import {PasskeySignupService} from '../src/passkey-signup.js';
 import {DeviceSessionService} from '../src/device-sessions.js';
 import {pkceChallenge} from '../src/browser-exchanges.js';
 import {base64urlEncode,base64urlDecode} from '../src/tokens.js';
-import {authenticator} from './passkey-fixture.js';
+import {authenticator} from '../test/passkey-fixture.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',CALLBACK='https://otpanda.github.io/app/';
 async function d1(){
- const proxy=await getPlatformProxy({configPath:new URL('./wrangler-test.json',import.meta.url).pathname,persist:{path:'/tmp/d1proxy/.state-'+process.pid+'-'+Date.now()}});
+ const proxy=await getPlatformProxy({configPath:new URL('../test/wrangler-test.json',import.meta.url).pathname,persist:{path:'/tmp/d1proxy/.state-'+process.pid+'-'+Date.now()}});
  const db=proxy.env.DB;
  for(const file of readdirSync(new URL('../migrations/',import.meta.url)).sort()){
   const lines=readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8').split('\n').map(l=>l.replace(/\s--.*$/,'')).filter(l=>!/\bPRAGMA\b/i.test(l)&&l.trim()&&!l.trim().startsWith('--'));
@@ -51,7 +52,9 @@ async function ownerWeb(db){
 }
 
 test('actual Chromium durable requester through outer Worker and real localD1',async()=>{
- const {chromium}=await import('/downloads/otpanda/browser-check/node_modules/playwright/index.mjs');
+ const client=process.env.OTPANDA_CLIENT_SOURCE,playwright=process.env.OTPANDA_PLAYWRIGHT_MODULE;
+ assert.ok(client&&playwright,'Set OTPANDA_CLIENT_SOURCE and OTPANDA_PLAYWRIGHT_MODULE for this opt-in joined qualification');
+ const {chromium}=await import(playwright);
  const {Miniflare,convertV4MiniflareOptions}=await import('miniflare');
  const hubRuntime=new Miniflare(convertV4MiniflareOptions({name:'phonehub',modules:true,script:readFileSync(new URL('../src/realtime-hub.js',import.meta.url),'utf8').replaceAll('export const ','const ').replaceAll('export function ','function ')+'\nexport default {fetch(){return new Response(null,{status:404})}};',compatibilityDate:'2024-09-25',durableObjects:{REALTIME_HUB:'RealtimeHub'}}));
  const actualHub=await hubRuntime.getDurableObjectNamespace('REALTIME_HUB');
@@ -68,7 +71,7 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
   const bearer={authorization:'Bearer '+web.access};
   const ctx=await browser.newContext();
   const compiled=process.env.PHONE_COMPILED_ROOT==='1';
-  await ctx.route(APP+'/app/**',r=>{if(!compiled)return r.fulfill({contentType:'text/html',body:'<!doctype html><title>Isolated local phone qualification</title>'});const path=new URL(r.request().url()).pathname.slice('/app/'.length)||'index.html';if(path.includes('..'))throw Error('invalid path');const file='/tmp/app-phone-requester/build/web/'+path;if(!existsSync(file))return r.fulfill({status:404,body:''});const ext=path.split('.').pop(),mime={html:'text/html',js:'text/javascript',json:'application/json',wasm:'application/wasm',png:'image/png',ttf:'font/ttf',otf:'font/otf'}[ext]??'application/octet-stream';return r.fulfill({contentType:mime,body:readFileSync(file)});});
+  await ctx.route(APP+'/app/**',r=>{if(!compiled)return r.fulfill({contentType:'text/html',body:'<!doctype html><title>Isolated local phone qualification</title>'});const path=new URL(r.request().url()).pathname.slice('/app/'.length)||'index.html';if(path.includes('..'))throw Error('invalid path');const file=client+'/build/web/'+path;if(!existsSync(file))return r.fulfill({status:404,body:''});const ext=path.split('.').pop(),mime={html:'text/html',js:'text/javascript',json:'application/json',wasm:'application/wasm',png:'image/png',ttf:'font/ttf',otf:'font/otf'}[ext]??'application/octet-stream';return r.fulfill({contentType:mime,body:readFileSync(file)});});
   await ctx.route(API+'/**',async route=>{
    const r=route.request();const res=await forward(new Request(r.url(),{method:r.method(),headers:{...r.headers(),'CF-Connecting-IP':'192.0.2.23'},...(r.postData()?{body:r.postData()}:{} )}));
    const bytes=Buffer.from(await res.arrayBuffer());
@@ -84,7 +87,7 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
     socket.addEventListener('message',e=>route.send(e.data));route.onClose(()=>{try{socket.close(1000,'done');}catch{}});
   });
   await ctx.addInitScript(()=>{const RealWebSocket=WebSocket;globalThis.WebSocket=class extends RealWebSocket{constructor(url,protocols){if(String(url).includes('/auth/phone-signin/wait'))globalThis.phoneOfferedProtocols=protocols;super(url,protocols);}};});
-  const src=readFileSync('/tmp/app-phone-requester/tool/phone-signin-requester.js','utf8');
+  const src=readFileSync(client+'/tool/phone-signin-requester.js','utf8');
   let page=await ctx.newPage();page.on('console',m=>console.log('PAGE',m.text()));page.on('pageerror',e=>console.log('PAGEERROR',e.message));await page.goto(APP+'/app/');await page.addScriptTag({content:src});
   const enable=async()=>{await page.waitForFunction(()=>document.querySelector('flt-semantics-placeholder'));await page.evaluate(()=>document.querySelector('flt-semantics-placeholder')?.click());};
   if(compiled){await enable();await page.getByRole('button',{name:'Sign in with your phone'}).click();await page.waitForFunction(async()=>!!await OTPandaPhoneRequester.create().resume());}
@@ -100,7 +103,7 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
   await page.waitForFunction(()=>phoneChanges.some(v=>v.status==='pending'));
   const attached=next();
   assert.equal((await call('/auth/phone-signin/scan',{request_id:b.requestId,rendezvous:qr[3]},bearer)).status,200);
-  assert.equal(await attached,'{\"v\":1,\"t\":\"changed\"}');
+  assert.equal(await attached,'{"v":1,"t":"changed"}');
   await page.waitForFunction(()=>phoneChanges.some(v=>/^\d{6}$/.test(v.number)));
   await page.evaluate(()=>stopPhoneWatch());
   await page.close();page=await ctx.newPage();await page.goto(APP+'/app/');await page.addScriptTag({content:src});
@@ -115,7 +118,7 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
   const decisionHint=next();
   const ch=await(await call('/auth/phone-signin/challenge',{request_id:b.requestId},bearer)).json();
   assert.equal((await call('/auth/phone-signin/decide',{request_id:b.requestId,number:b.number,proof:{kind:'passkey',token:ch.token,response:pass.assertion({expected:ch.options.challenge})},deny:false},bearer)).status,200);
-  assert.equal(await decisionHint,'{\"v\":1,\"t\":\"changed\"}');
+  assert.equal(await decisionHint,'{"v":1,"t":"changed"}');
   ws.close();
   if(compiled){
     await page.getByText('Try again',{exact:true}).waitFor({timeout:15000});
@@ -131,11 +134,11 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
   assert.deepEqual(await page.evaluate(()=>OTPandaPhoneRequester.create().claim()),grant,'retry after full reload settles same exact grant');
   virtualNow+=61000; // suspended > the old 60s exchange window, within original approval deadline
   // Actual production bootstrap consumer adopts the requester claim itself.
-  await page.addScriptTag({content:readFileSync('/tmp/app-phone-requester/tool/session-bootstrap.js','utf8')});
+  await page.addScriptTag({content:readFileSync(client+'/tool/session-bootstrap.js','utf8')});
   await page.evaluate(async()=>{await OTPandaSession.ready;await OTPandaSession.phoneClaim().then(()=>{throw Error('lost reply must fail locally');},()=>{});});
   assert.equal(exchangeResults.length,1);assert.equal(await page.evaluate(()=>OTPandaSession.status()),'idle');
   await page.reload();await page.addScriptTag({content:src});
-  await page.addScriptTag({content:readFileSync('/tmp/app-phone-requester/tool/session-bootstrap.js','utf8')});
+  await page.addScriptTag({content:readFileSync(client+'/tool/session-bootstrap.js','utf8')});
   await page.evaluate(async()=>{await OTPandaSession.ready;await OTPandaSession.phoneClaim();});
   assert.equal(exchangeResults.length,2);assert.deepEqual(exchangeResults[0],exchangeResults[1],'lost committed reply reload returns exact same access and renewal chain');
   const counts=await db.prepare('SELECT (SELECT count(*) FROM phone_exchange_outcomes) AS outcomes,(SELECT count(*) FROM phone_signin_delegations WHERE exchange_redeemed_at IS NOT NULL) AS redeemed').first();assert.equal(counts.outcomes,1);assert.equal(counts.redeemed,1);
@@ -148,10 +151,10 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
   if(!compiled){
     console.log('PROFILE_BEFORE_RELOAD',await page.evaluate(()=>OTPandaPhoneRequester.create().withSession(async c=>{const p=await c.read();return p?{...p,key:{type:p.key.type,extractable:p.key.extractable}}:null})));
     const old=await page.evaluate(()=>OTPandaSession.access());
-    await page.reload();await page.addScriptTag({content:src});await page.addScriptTag({content:readFileSync('/tmp/app-phone-requester/tool/session-bootstrap.js','utf8')});await page.evaluate(()=>OTPandaSession.ready);
+    await page.reload();await page.addScriptTag({content:src});await page.addScriptTag({content:readFileSync(client+'/tool/session-bootstrap.js','utf8')});await page.evaluate(()=>OTPandaSession.ready);
     assert.equal(await page.evaluate(()=>OTPandaSession.status()),'restored');assert.notEqual(await page.evaluate(()=>OTPandaSession.access()),old);
     assert.equal((await page.evaluate(()=>OTPandaSession.read('/v1/manage/session'))).status,200);
-    const second=await ctx.newPage();await second.goto(APP+'/app/');await second.addScriptTag({content:src});await second.addScriptTag({content:readFileSync('/tmp/app-phone-requester/tool/session-bootstrap.js','utf8')});await second.evaluate(()=>OTPandaSession.ready);
+    const second=await ctx.newPage();await second.goto(APP+'/app/');await second.addScriptTag({content:src});await second.addScriptTag({content:readFileSync(client+'/tool/session-bootstrap.js','utf8')});await second.evaluate(()=>OTPandaSession.ready);
     assert.equal(await second.evaluate(()=>OTPandaSession.status()),'restored');assert.equal((await second.evaluate(()=>OTPandaSession.read('/v1/manage/session'))).status,200);
     // Both tabs cross the renewal boundary and serialize against one shared head.
     for(const p of [page,second])await p.evaluate(()=>{const ActualDate=Date;globalThis.Date=class extends ActualDate{static now(){return ActualDate.now()+250000;}};});
@@ -164,7 +167,7 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
     const beforeLost=await page.evaluate(()=>OTPandaPhoneRequester.create().withSession(async c=>(await c.read()).renewal.handleId));loseRenew=true;
     assert.equal(await page.evaluate(()=>OTPandaSession.maintain()),false);
     assert.equal(await page.evaluate(()=>OTPandaPhoneRequester.create().withSession(async c=>(await c.read()).renewal.handleId)),beforeLost,'reply loss leaves durable old head');
-    await page.reload();await page.evaluate(()=>{const Actual=Date;globalThis.Date=class extends Actual{static now(){return Actual.now()+1100000;}};});await page.addScriptTag({content:src});await page.addScriptTag({content:readFileSync('/tmp/app-phone-requester/tool/session-bootstrap.js','utf8')});await page.evaluate(()=>OTPandaSession.ready);
+    await page.reload();await page.evaluate(()=>{const Actual=Date;globalThis.Date=class extends Actual{static now(){return Actual.now()+1100000;}};});await page.addScriptTag({content:src});await page.addScriptTag({content:readFileSync(client+'/tool/session-bootstrap.js','utf8')});await page.evaluate(()=>OTPandaSession.ready);
     assert.equal(await page.evaluate(()=>OTPandaSession.status()),'restored');assert.equal((await page.evaluate(()=>OTPandaSession.read('/v1/manage/session'))).status,200);
     assert.notEqual(await page.evaluate(()=>OTPandaPhoneRequester.create().withSession(async c=>(await c.read()).renewal.handleId)),beforeLost);
     console.log('COMMITTED_RENEWAL_REPLY_LOSS_FULL_RELOAD_REAL_D1_PASS');
