@@ -26,7 +26,7 @@ async function fixture(){
 }
 test('exchange creates one android device with its key and a short access handle; web authority is separate',async()=>{
  const f=await fixture(),k=await newKey(),e=await f.bind(k);
- assert.deepEqual(Object.keys(e).sort(),['access','accessExpiresAt','deviceId','idleExpiresAt']);
+ assert.deepEqual(Object.keys(e).sort(),['access','accessExpiresAt','deviceId','grantState','idleExpiresAt']);
  const a=await f.sessions.authenticate(e.access);assert.equal(a.clientKind,'android');assert.equal(a.deviceId,e.deviceId);assert.equal(a.generation,f.web.generation??a.generation);
  assert.equal(f.q('SELECT public_key p FROM native_keys WHERE device_id=?',e.deviceId).p,k.pub);
  assert.equal(f.q("SELECT count(*) n FROM device_refresh_handles WHERE device_id=?",e.deviceId).n,0,'no refresh secret');
@@ -45,7 +45,7 @@ test('exchange: bad key refused before the code is spent; wrong verifier/redirec
  assert.equal(await f.native.exchange({code:m.code,verifier:'m'.repeat(43),redirectUri:NATIVE_REDIRECT,renewalKey:k.pub}),undefined);
  assert.equal(await f.native.exchange({code:m.code,verifier,redirectUri:'https://otpanda.github.io/app/',renewalKey:k.pub}),undefined);
  assert.ok(await f.native.exchange({code:m.code,verifier,redirectUri:NATIVE_REDIRECT,renewalKey:k.pub}),'still redeemable');
- assert.equal(await f.native.exchange({code:m.code,verifier,redirectUri:NATIVE_REDIRECT,renewalKey:k.pub}),undefined,'one use');
+ const replay=await f.native.exchange({code:m.code,verifier,redirectUri:NATIVE_REDIRECT,renewalKey:k.pub});assert.equal(replay.outcome,'existing','v3: identical replay settles positive');assert.equal((await f.native.exchange({code:m.code,verifier,redirectUri:NATIVE_REDIRECT,renewalKey:(await newKey()).pub}))?.outcome??null,null,'a different key never matches');
  const m2=await f.native.mint({sourceDeviceId:f.web.deviceId,challenge:ch,redirectUri:NATIVE_REDIRECT});f.setNow(NOW+61000);
  assert.equal(await f.native.exchange({code:m2.code,verifier,redirectUri:NATIVE_REDIRECT,renewalKey:k.pub}),undefined,'expired');
  f.setNow(NOW);const m3=await f.native.mint({sourceDeviceId:f.web.deviceId,challenge:ch,redirectUri:NATIVE_REDIRECT});
@@ -158,4 +158,4 @@ test('durable logout receipt survives scheduled cleanup and is purged only with 
  f.db.sqlite.close();});
 test('cleanup is bounded and removes only expired rows',async()=>{
  const f=await fixture(),k=await newKey(),e=await f.bind(k);await f.native.challenge({deviceId:e.deviceId,purpose:'renew'});
- await assert.rejects(()=>f.native.cleanup({limit:0}));assert.deepEqual(await f.native.cleanup({limit:10}),[0,0]);f.setNow(NOW+120000);assert.deepEqual(await f.native.cleanup({limit:10}),[0,1]);f.db.sqlite.close();});
+ await assert.rejects(()=>f.native.cleanup({limit:0}));assert.deepEqual(await f.native.cleanup({limit:10}),[0,0,0]);f.setNow(NOW+120000);assert.deepEqual(await f.native.cleanup({limit:10}),[1,1,0]);f.db.sqlite.close();});

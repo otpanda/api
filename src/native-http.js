@@ -80,7 +80,7 @@ export function createNativeHttp({sessions,native,db,google,passkeys,assetFinger
    if(p==='/auth/native/exchange'){
     const d=await jsonBody(request,['code,redirect_uri,renewal_key,verifier']);if(!d)return failure(400,'invalid_request');
     const r=await native.exchange({code:d.code,verifier:d.verifier,redirectUri:d.redirect_uri,renewalKey:d.renewal_key});
-    return r?json({device_id:r.deviceId,access:r.access,access_expires_at:r.accessExpiresAt,...(r.enrollGrant?{enroll_grant:r.enrollGrant}:{})},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');
+    return r?(r.outcome==='existing'?json({device_id:r.deviceId,outcome:'existing',grant_state:r.grantState,...(r.enrollGrant?{enroll_grant:r.enrollGrant,enroll_grant_expires_at:r.enrollGrantExpiresAt}:{})},200,{'Cache-Control':'no-store'}):json({device_id:r.deviceId,access:r.access,access_expires_at:r.accessExpiresAt,grant_state:r.grantState,...(r.enrollGrant?{enroll_grant:r.enrollGrant,enroll_grant_expires_at:r.enrollGrantExpiresAt}:{})},200,{'Cache-Control':'no-store'})):failure(401,'invalid_grant');
    }
    if(p==='/auth/native/challenge'){
     const d=await jsonBody(request,['device_id,purpose']);if(!d||typeof d.device_id!=='string'||d.device_id.length>64)return failure(400,'invalid_request');

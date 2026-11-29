@@ -57,7 +57,7 @@ test('token routes refuse foreign, web and null Origins; replayed or wrong-redir
  assert.equal((await f.call('/auth/extension/exchange',{data:{...d,redirect:'firefox'}})).status,401,'minted for chrome, presented for firefox');
  assert.equal((await f.call('/auth/extension/exchange',{data:{...d,redirect:R1}})).status,400,'URL instead of key');
  assert.equal((await f.call('/auth/extension/exchange',{data:{...d,extra:1}})).status,400);
- assert.equal((await f.call('/auth/extension/exchange',{data:d})).status,200);assert.equal((await f.call('/auth/extension/exchange',{data:d})).status,401,'replay');
+ assert.equal((await f.call('/auth/extension/exchange',{data:d})).status,200);const rp=await f.call('/auth/extension/exchange',{data:d});assert.equal(rp.status,200,'v3: identical replay settles positive');assert.deepEqual(await rp.json(),{device_id:f.db.sqlite.prepare('SELECT device_id d FROM native_exchange_outcomes').get().d,outcome:'existing',grant_state:'none'});
  assert.equal((await f.call('/auth/extension/exchange',{method:'GET'})).status,405);assert.equal((await f.call('/auth/extension/exchange?code=1',{data:d})).status,400);
  assert.equal((await f.call('/auth/extension/logout',{auth:f.web.access,raw:''})).status,401);assert.equal((await f.call('/auth/native/exchange',{data:d})).status,404);f.db.sqlite.close();
 });

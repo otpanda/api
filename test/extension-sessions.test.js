@@ -67,7 +67,7 @@ test('kinds never cross: native service cannot see, renew, log out or redeem ext
  const cp=await pkceChallenge(verifier),m=await f.ext.mint({sourceDeviceId:f.web.deviceId,challenge:cp,redirectUri:REDIR});
  const natProfileWithExtRedirect=new NativeSessionService(f.db,{clock:()=>NOW,profile:{...prof,kind:'android'}});
  assert.equal(await natProfileWithExtRedirect.exchange({code:m.code,verifier,redirectUri:REDIR,renewalKey:(await newKey()).pub}),undefined);
- assert.equal(f.q('SELECT count(*) n FROM native_exchanges').n,1,'wrong-kind redeem did not consume the code');
+ assert.equal(f.q('SELECT count(*) n FROM native_exchanges WHERE claimed_at IS NULL').n,1,'wrong-kind redeem did not consume the code (v3: claims persist in place)');
  assert.ok(await f.ext.exchange({code:m.code,verifier,redirectUri:REDIR,renewalKey:(await newKey()).pub}));
  f.db.sqlite.close();
 });

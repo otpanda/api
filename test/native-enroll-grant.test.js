@@ -14,6 +14,8 @@ import { deviceProofMessage } from '../src/device-key-proof.js';
 import { hashText } from '../src/sessions.js';
 import { DeviceSessionService } from '../src/device-sessions.js';
 import { base64urlEncode } from '../src/tokens.js';
+import { CodeCipher } from '../src/code-cipher.js';
+const GRANT_CIPHER_KEY = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 const NOW=1_800_000_000_000,API='https://otpanda-api.abrahammurciano.workers.dev',AUD='123-abc.apps.googleusercontent.com',enc=u=>base64urlEncode(new Uint8Array(u)),te=s=>new TextEncoder().encode(s);
 const rsa=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
 const jwk=await crypto.subtle.exportKey('jwk',rsa.publicKey),getKey=async kid=>kid==='k1'?jwk:undefined;
@@ -23,7 +25,7 @@ async function idToken(over={},{kid='k1',alg='RS256',key=rsa.privateKey}={}){
 }
 async function newKey(){const k=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign']);return enc(await crypto.subtle.exportKey('raw',k.publicKey));}
 async function fixture(audiences=[AUD]){
- const db=database();let now=NOW;const clock=()=>now,native=new NativeSessionService(db,{clock}),google=new NativeGoogle(db,{native,audiences,getKey,clock}),sessions=new DeviceSessionService(db,{clock});
+ const db=database();let now=NOW;const clock=()=>now,native=new NativeSessionService(db,{clock,cipher:new CodeCipher({keys:new Map([['k1',GRANT_CIPHER_KEY]]),activeKeyId:'k1'})}),google=new NativeGoogle(db,{native,audiences,getKey,clock}),sessions=new DeviceSessionService(db,{clock});
  const http=createNativeHttp({sessions,native,db,google,clock}),post=(p,b)=>http.fetch(new Request(API+p,{method:'POST',headers:{'Content-Type':'application/json'},body:typeof b==='string'?b:JSON.stringify(b)}),{clientAddress:'1.1.1.1'});
  return{db,native,google,sessions,http,post,setNow:v=>now=v,q:(s,...p)=>db.sqlite.prepare(s).get(...p)};
 }
@@ -63,5 +65,5 @@ test('browser handoff carries the live web grant into one exchange, capped, once
  f.db.sqlite.prepare("INSERT INTO provider_identities(identity_id,owner_id,provider,issuer,subject,email,created_at) VALUES('one','owner','google','https://accounts.google.com','one','a@gmail.com',?)").run(NOW);
  const web=await f.sessions.issue({proof,clientKind:'web'}),wg=await new FirstPasskeyEnrollment(f.db,{clock:()=>NOW}).issue({...proof,ownerId:'owner',deviceId:web.deviceId});assert.ok(wg);
  const v='v'.repeat(43),pub=await newKey(),m=await f.native.mint({sourceDeviceId:web.deviceId,challenge:await pkceChallenge(v),redirectUri:NATIVE_REDIRECT}),r=await f.native.exchange({code:m.code,verifier:v,redirectUri:NATIVE_REDIRECT,renewalKey:pub});
- assert.match(r.enrollGrant,/^otpda_/);const rows=f.db.sqlite.prepare('SELECT device_id,consumed_at,expires_at FROM google_enrollment_grants ORDER BY created_at').all();assert.equal(rows.length,2);assert.ok(rows[0].consumed_at!==null);assert.equal(rows[1].device_id,r.deviceId);assert.ok(rows[1].expires_at<=rows[0].expires_at);assert.equal(rows[1].consumed_at,null);
+ assert.match(r.enrollGrant,/^otpda_/);assert.equal(typeof r.enrollGrantExpiresAt,'number');const rows=f.db.sqlite.prepare('SELECT device_id,consumed_at,expires_at FROM google_enrollment_grants ORDER BY created_at').all();assert.equal(rows.length,2);assert.ok(rows[0].consumed_at!==null);assert.equal(rows[1].device_id,r.deviceId);assert.ok(rows[1].expires_at<=rows[0].expires_at);assert.equal(rows[1].consumed_at,null);
  const m2=await f.native.mint({sourceDeviceId:web.deviceId,challenge:await pkceChallenge(v),redirectUri:NATIVE_REDIRECT}),r2=await f.native.exchange({code:m2.code,verifier:v,redirectUri:NATIVE_REDIRECT,renewalKey:await newKey()});assert.equal(r2.enrollGrant,undefined);assert.ok(r2.access);});

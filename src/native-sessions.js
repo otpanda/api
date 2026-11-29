@@ -19,49 +19,106 @@ export function extensionProfile(redirects){
   if(u.protocol!=='https:'||u.username||u.password||u.port||u.search||u.hash||u.pathname!=='/'||u.href!==r||u.hostname.includes('*')||/^(otpanda-api|otpanda)\./.test(u.hostname))throw new TypeError('Exact extension redirect URIs required');}
  return Object.freeze({kind:'extension',domain:EXTENSION_DOMAIN,endpoints:EXTENSION_ENDPOINTS,redirects:Object.freeze([...new Set(redirects)])});
 }
+export const DESKTOP_DOMAIN='otpanda-desktop-v1',DESKTOP_ENDPOINTS=Object.freeze({renew:'POST /auth/desktop/renew',logout:'POST /auth/desktop/logout'});
+// Desktop loopback redirect PATTERN (a code is minted for one ephemeral listener): literal 127.0.0.1 only (never a
+// DNS name, ::1, 127.1 or 0x7f...: href===uri pins the literal form), ephemeral port 1024-65535 without leading
+// zeros, exactly one /cb/<16-64 b64url> path segment, no query, fragment or userinfo. Code+state ride the QUERY.
+export function desktopRedirect(uri){
+ if(typeof uri!=='string')return false;let u;try{u=new URL(uri);}catch{return false;}
+ const p=Number(u.port);
+ return u.protocol==='http:'&&u.hostname==='127.0.0.1'&&!u.username&&!u.password&&!u.search&&!u.hash&&u.href===uri&&u.port===String(p)&&p>=1024&&p<=65535&&/^\/cb\/[A-Za-z0-9_-]{16,64}$/.test(u.pathname);
+}
+export const DESKTOP_PROFILE=Object.freeze({kind:'desktop',domain:DESKTOP_DOMAIN,endpoints:DESKTOP_ENDPOINTS,redirect:desktopRedirect});
 export function nativeMessage({purpose,deviceId,nonce,expiresAt,profile=NATIVE_PROFILE}){
  return new TextEncoder().encode([profile.domain,profile.endpoints[purpose],deviceId,nonce,String(expiresAt)].join('\n'));
 }
 async function digest(token){const p=parseAccessToken(token);return p?{id:p.tokenId,hash:digestToHex(await digestSecret(p.secret))}:undefined;}
 const ACTIVE=(n,kind)=>`d.revoked_at IS NULL AND d.created_at<=?${n} AND d.expires_at>?${n} AND ${MA} AND s.generation=d.generation AND d.client_kind='${kind}'`;
 export class NativeSessionService{
- constructor(db,{clock=Date.now,profile=NATIVE_PROFILE}={}){if(!['android','extension'].includes(profile?.kind))throw new TypeError('Known session profile required');this.db=db;this.clock=clock;this.profile=profile;this.kind=profile.kind;}
+ constructor(db,{clock=Date.now,profile=NATIVE_PROFILE,cipher=null,loadCipher=null}={}){if(!['android','extension','desktop'].includes(profile?.kind))throw new TypeError('Known session profile required');this.db=db;this.clock=clock;this.profile=profile;this.kind=profile.kind;this.cipher=cipher;this.loadCipher=loadCipher;this.redirectOk=profile.redirect??(u=>profile.redirects.includes(u));}
+ async sealing(){return this.cipher??(this.loadCipher?await this.loadCipher().catch(()=>null):null);}
  now(){const n=this.clock();if(!Number.isSafeInteger(n)||n<0)throw new TypeError('Valid instant required');return n;}
  // Authority: an ACTIVE web device chosen by the HTTP boundary from its verified first-party cookie. The method,
  // owner and generation are copied from that device row, never from a request.
  async mint({sourceDeviceId,challenge,redirectUri}){
-  if(typeof sourceDeviceId!=='string'||typeof challenge!=='string'||!CH.test(challenge)||!this.profile.redirects.includes(redirectUri))return undefined;
+  if(typeof sourceDeviceId!=='string'||typeof challenge!=='string'||!CH.test(challenge)||!this.redirectOk(redirectUri))return undefined;
   const secret=generateAccessToken(),hash=digestToHex(await digestSecret(secret.secret)),now=this.now();
-  const r=await this.db.prepare(`INSERT INTO native_exchanges (exchange_id,secret_digest,owner_id,credential_id,provider_identity_id,generation,challenge,redirect_uri,created_at,expires_at,client_kind,source_device_id) SELECT ?1,?2,d.owner_id,d.credential_id,d.provider_identity_id,d.generation,?4,?5,?3,?6,?8,CASE WHEN ?8='extension' THEN d.device_id END FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?7 AND d.revoked_at IS NULL AND d.created_at<=?3 AND d.expires_at>?3 AND ${MA} AND s.generation=d.generation AND d.client_kind='web' AND (d.credential_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM new_device_verification v WHERE v.owner_id=d.owner_id)) AND (SELECT count(*) FROM native_exchanges WHERE owner_id=d.owner_id AND expires_at>?3)<${MAX_EXCHANGES}`).bind(secret.tokenId,hash,now,challenge,redirectUri,now+TTL,sourceDeviceId,this.kind).run();
+  const r=await this.db.prepare(`INSERT INTO native_exchanges (exchange_id,secret_digest,owner_id,credential_id,provider_identity_id,generation,challenge,redirect_uri,created_at,expires_at,client_kind,source_device_id) SELECT ?1,?2,d.owner_id,d.credential_id,d.provider_identity_id,d.generation,?4,?5,?3,?6,?8,CASE WHEN ?8 IN ('extension','desktop') THEN d.device_id END FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?7 AND d.revoked_at IS NULL AND d.created_at<=?3 AND d.expires_at>?3 AND ${MA} AND s.generation=d.generation AND d.client_kind='web' AND (d.credential_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM new_device_verification v WHERE v.owner_id=d.owner_id)) AND (SELECT count(*) FROM native_exchanges WHERE owner_id=d.owner_id AND expires_at>?3)<${MAX_EXCHANGES}`).bind(secret.tokenId,hash,now,challenge,redirectUri,now+TTL,sourceDeviceId,this.kind).run();
   if(r.meta.changes<1)return undefined;
   // Optional: carry this web device's live first-method grant so the exchange can hand the phone a fresh 120 s grant (never longer than the web grant).
   await this.db.prepare('UPDATE native_exchanges SET carried_web_grant_id=(SELECT g.grant_id FROM google_enrollment_grants g WHERE g.device_id=?2 AND g.owner_id=native_exchanges.owner_id AND g.consumed_at IS NULL AND g.expires_at>?3 ORDER BY g.created_at DESC LIMIT 1) WHERE exchange_id=?1').bind(secret.tokenId,sourceDeviceId,now).run().catch(()=>undefined);
   return {code:secret.token,expiresAt:now+TTL};
  }
- // The device, its key and its first access handle commit together or not at all.
+ // The device, its key, its first access handle, the durable outcome receipt and the optional
+ // enrollment-grant hand-off commit in ONE batch or not at all. The claim is in place
+ // (claimed_at/claim_nonce), never consume-by-delete: a lost response is recovered by replaying the
+ // IDENTICAL request, which settles from native_exchange_outcomes (positive exact-match proof only;
+ // every mismatch is the same generic refusal). A wrong verifier or redirect never matches the
+ // claim, so the code is not burned. The first valid claim binds whatever well-formed key it
+ // carries; a replay must present that exact key.
  async exchange({code,verifier,redirectUri,renewalKey}){
-  if(!this.profile.redirects.includes(redirectUri)||!await importRenewalKey(renewalKey))return undefined; // refused before the code is spent
+  if(!this.redirectOk(redirectUri)||!await importRenewalKey(renewalKey))return undefined; // refused before the code is spent
   const c=await digest(code),challenge=await pkceChallenge(verifier);if(!c||!challenge)return undefined;
-  const now=this.now();
-  const claimed=await this.db.prepare('DELETE FROM native_exchanges WHERE exchange_id=?1 AND secret_digest=?2 AND challenge=?3 AND redirect_uri=?4 AND created_at<=?5 AND expires_at>?5 AND client_kind=?6 RETURNING owner_id,credential_id,provider_identity_id,generation,expires_at,carried_web_grant_id,source_device_id').bind(c.id,c.hash,challenge,redirectUri,now,this.kind).first();
-  if(!claimed)return undefined;
-  const at=this.now();if(at<now||at>=claimed.expires_at)return undefined;
-  const dev=generateAccessToken().tokenId,access=generateAccessToken(),hash=digestToHex(await digestSecret(access.secret));
-  const methodOk=`EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=?2 AND s.generation=?4) AND ((?3 IS NOT NULL AND EXISTS(SELECT 1 FROM passkey_credentials p WHERE p.credential_id=?3 AND p.owner_id=?2 AND p.revoked_at IS NULL)) OR (?7 IS NOT NULL AND EXISTS(SELECT 1 FROM provider_identities g WHERE g.identity_id=?7 AND g.owner_id=?2 AND g.revoked_at IS NULL)))`;
-  const results=await this.db.batch([
-   this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,credential_id,provider_identity_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?1,?2,?3,?7,?4,'${this.kind}',?5,?5,?6 WHERE (SELECT count(*) FROM device_sessions WHERE owner_id=?2 AND revoked_at IS NULL AND expires_at>?5)<${MAX_DEVICES} AND ${methodOk} AND (?3 IS NOT NULL OR NOT EXISTS(SELECT 1 FROM new_device_verification v WHERE v.owner_id=?2)) AND (${this.kind==='android'?'?8 IS NULL OR ':''}EXISTS(SELECT 1 FROM device_sessions w WHERE w.device_id=?8 AND w.owner_id=?2 AND w.client_kind='web' AND w.revoked_at IS NULL AND w.expires_at>?5 AND w.generation=?4))`).bind(dev,claimed.owner_id,claimed.credential_id,claimed.generation,at,at+IDLE,claimed.provider_identity_id,claimed.source_device_id??null),
+  const now=this.now(),replay=()=>this.exchangeOutcome({id:c.id,hash:c.hash,challenge,redirectUri,renewalKey});
+  // Non-consuming pre-read: decides BEFORE anything is spent whether the carried-grant hand-off
+  // needs the sealing cipher. No cipher with a carried grant fails here, never after the claim.
+  const pre=await this.db.prepare('SELECT owner_id,generation,carried_web_grant_id,expires_at,(SELECT g.expires_at FROM google_enrollment_grants g WHERE g.grant_id=carried_web_grant_id) AS carried_expires FROM native_exchanges WHERE exchange_id=?1 AND secret_digest=?2 AND challenge=?3 AND redirect_uri=?4 AND created_at<=?5 AND expires_at>?5 AND client_kind=?6 AND claimed_at IS NULL').bind(c.id,c.hash,challenge,redirectUri,now,this.kind).first();
+  if(!pre)return replay();
+  const at=this.now();if(at<now||at>=pre.expires_at)return undefined;
+  const dev=generateAccessToken().tokenId,access=generateAccessToken(),hash=digestToHex(await digestSecret(access.secret)),marker=crypto.randomUUID();
+  const carried=typeof pre.carried_web_grant_id==='string'?pre.carried_web_grant_id:null;
+  let grant=null,gh='',sealed=null,grantExpiry=null;
+  if(carried){
+   if(!await this.sealing())return undefined;
+   grantExpiry=Math.min(typeof pre.carried_expires==='number'?pre.carried_expires:0,at+120000); // never longer than the web grant, never extended
+   grant=generateAccessToken();gh=digestToHex(await digestSecret(grant.secret));
+   if(grantExpiry>at)sealed=JSON.stringify(await (await this.sealing()).encrypt(grant.token,{ownerId:pre.owner_id,recordId:c.id,serviceId:'exchange-enrollment-grant-v1',receivedAt:at,expiresAt:grantExpiry}));
+  }
+  const methodOk=`EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=x.owner_id AND s.generation=x.generation) AND ((x.credential_id IS NOT NULL AND EXISTS(SELECT 1 FROM passkey_credentials p WHERE p.credential_id=x.credential_id AND p.owner_id=x.owner_id AND p.revoked_at IS NULL)) OR (x.provider_identity_id IS NOT NULL AND EXISTS(SELECT 1 FROM provider_identities g WHERE g.identity_id=x.provider_identity_id AND g.owner_id=x.owner_id AND g.revoked_at IS NULL)))`;
+  const stmts=[
+   this.db.prepare('UPDATE native_exchanges SET claimed_at=?5,claim_nonce=?7 WHERE exchange_id=?1 AND secret_digest=?2 AND challenge=?3 AND redirect_uri=?4 AND created_at<=?5 AND expires_at>?5 AND client_kind=?6 AND claimed_at IS NULL').bind(c.id,c.hash,challenge,redirectUri,at,this.kind,marker),
+   this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,credential_id,provider_identity_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?1,x.owner_id,x.credential_id,x.provider_identity_id,x.generation,'${this.kind}',?2,?2,?3 FROM native_exchanges x WHERE x.exchange_id=?4 AND x.claim_nonce=?5 AND (SELECT count(*) FROM device_sessions WHERE owner_id=x.owner_id AND revoked_at IS NULL AND expires_at>?2)<${MAX_DEVICES} AND ${methodOk} AND (x.credential_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM new_device_verification v WHERE v.owner_id=x.owner_id)) AND (${this.kind==='android'?'x.source_device_id IS NULL OR ':''}EXISTS(SELECT 1 FROM device_sessions w WHERE w.device_id=x.source_device_id AND w.owner_id=x.owner_id AND w.client_kind='web' AND w.revoked_at IS NULL AND w.expires_at>?2 AND w.generation=x.generation))`).bind(dev,at,at+IDLE,c.id,marker),
    this.db.prepare('INSERT INTO native_keys (device_id,public_key,created_at) SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?1)').bind(dev,renewalKey,at),
    this.db.prepare('INSERT INTO device_access_handles (handle_id,secret_digest,device_id,created_at,expires_at) SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM native_keys WHERE device_id=?3)').bind(access.tokenId,hash,dev,at,at+ACCESS),
-  ]);
-  if(results[2].meta.changes<1)return undefined;
-  const out={deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE};
-  if(claimed.carried_web_grant_id){
-   // Best effort and optional: absence never fails the exchange. Claim the web grant once and mint a new one for this device, capped at the web grant's expiry.
-   const g=generateAccessToken(),gh=digestToHex(await digestSecret(g.secret));
-   try{const rs=await this.db.batch([
-    this.db.prepare('UPDATE google_enrollment_grants SET consumed_at=?1 WHERE grant_id=?2 AND owner_id=?3 AND consumed_at IS NULL AND expires_at>?1 AND EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?4 AND owner_id=?3 AND revoked_at IS NULL)').bind(at,claimed.carried_web_grant_id,claimed.owner_id,dev),
-    this.db.prepare('INSERT INTO google_enrollment_grants(grant_id,secret_digest,owner_id,device_id,generation,issuer,subject,created_at,expires_at) SELECT ?1,?2,w.owner_id,?3,w.generation,w.issuer,w.subject,?4,min(w.expires_at,?4+120000) FROM google_enrollment_grants w WHERE w.grant_id=?5 AND w.consumed_at=?4 AND w.generation=?6 AND changes()=1').bind(g.tokenId,gh,dev,at,claimed.carried_web_grant_id,claimed.generation),
-   ]);if(rs[1].meta.changes>=1)out.enrollGrant=g.token;}catch{}
+  ];
+  let mintIndex=-1;
+  if(carried){
+   mintIndex=stmts.length+1;
+   stmts.push(
+    this.db.prepare('UPDATE google_enrollment_grants SET consumed_at=?1 WHERE grant_id=?2 AND owner_id=?3 AND consumed_at IS NULL AND expires_at>?1 AND EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?4 AND owner_id=?3 AND revoked_at IS NULL) AND EXISTS(SELECT 1 FROM native_exchanges x WHERE x.exchange_id=?5 AND x.claim_nonce=?6)').bind(at,carried,pre.owner_id,dev,c.id,marker),
+    this.db.prepare('INSERT INTO google_enrollment_grants(grant_id,secret_digest,owner_id,device_id,generation,issuer,subject,created_at,expires_at) SELECT ?1,?2,w.owner_id,?3,w.generation,w.issuer,w.subject,?4,min(w.expires_at,?4+120000) FROM google_enrollment_grants w WHERE w.grant_id=?5 AND w.consumed_at=?4 AND w.generation=?6 AND EXISTS(SELECT 1 FROM native_exchanges x WHERE x.exchange_id=?7 AND x.claim_nonce=?8) AND changes()=1').bind(grant.tokenId,gh,dev,at,carried,pre.generation,c.id,marker));
+  }
+  stmts.push(
+   this.db.prepare(`INSERT INTO native_exchange_outcomes(exchange_id,secret_digest,challenge,redirect_uri,renewal_key,device_id,client_kind,owner_id,grant_state,grant_id,grant_sealed,grant_expires_at,created_at,expires_at) SELECT x.exchange_id,x.secret_digest,x.challenge,x.redirect_uri,?1,?2,?3,x.owner_id,CASE WHEN ?4=0 THEN 'none' WHEN EXISTS(SELECT 1 FROM google_enrollment_grants ng WHERE ng.grant_id=?5 AND ng.device_id=?2) THEN 'delivered' ELSE 'unavailable' END,?13,?6,?7,?8,?9 FROM native_exchanges x WHERE x.exchange_id=?10 AND x.claim_nonce=?11 AND EXISTS(SELECT 1 FROM device_access_handles h WHERE h.handle_id=?12)`).bind(renewalKey,dev,this.kind,carried?1:0,grant?grant.tokenId:'',sealed,grantExpiry,at,at+IDLE,c.id,marker,access.tokenId,grant?grant.tokenId:null),
+   this.db.prepare('INSERT INTO tx_assert SELECT CASE WHEN EXISTS(SELECT 1 FROM native_exchanges x WHERE x.exchange_id=?1 AND x.claim_nonce=?2) AND EXISTS(SELECT 1 FROM device_access_handles WHERE handle_id=?3) AND EXISTS(SELECT 1 FROM native_exchange_outcomes WHERE exchange_id=?1 AND device_id=?4) THEN 1 ELSE 0 END').bind(c.id,marker,access.tokenId,dev));
+  let results;try{results=await this.db.batch(stmts);}catch{return replay();} // assert rollback or the UNIQUE(exchange_id) backstop: this attempt committed nothing
+  const delivered=!!carried&&results[mintIndex].meta.changes>=1;
+  const out={deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE,grantState:!carried?'none':delivered?'delivered':'unavailable'};
+  if(delivered){out.enrollGrant=grant.token;out.enrollGrantExpiresAt=grantExpiry;}
+  return out;
+ }
+ // Positive exact-match replay settlement: the identical tuple (code digest, PKCE challenge,
+ // redirect, the key the first claim bound, client kind) inside the recovery window returns the
+ // durable outcome. Any mismatch is the same generic refusal as an unknown code; nothing is
+ // written, no device or handle is minted. A delivered grant is returned from its sealed envelope
+ // only while the GRANT (never extended past its real expiry) is still live; afterwards the state
+ // is 'unavailable' while the device outcome stays positive.
+ async exchangeOutcome({id,hash,challenge,redirectUri,renewalKey}){
+  const now=this.now();
+  const row=await this.db.prepare('SELECT device_id,owner_id,grant_state,grant_id,grant_sealed,grant_expires_at,created_at FROM native_exchange_outcomes WHERE exchange_id=?1 AND secret_digest=?2 AND challenge=?3 AND redirect_uri=?4 AND renewal_key=?5 AND client_kind=?6 AND expires_at>?7').bind(id,hash,challenge,redirectUri,renewalKey,this.kind,now).first();
+  if(!row)return undefined;
+  const out={deviceId:row.device_id,outcome:'existing',grantState:row.grant_state};
+  if(row.grant_state==='delivered'){
+   // Never disclose a grant that is no longer live: unconsumed, unexpired, current generation,
+   // unrevoked device. Any change since the commit reports 'unavailable', never the secret.
+   // The same validity contract every session reader uses: live unconsumed grant, unexpired
+   // unrevoked device at the grant's generation, current security generation, active backing
+   // method (MJ/MA), exact owner, device and client kind. Any drift: 'unavailable', never the token.
+   const live=row.grant_id&&row.grant_sealed&&row.grant_expires_at>now?await this.db.prepare(`SELECT 1 AS x FROM google_enrollment_grants ge JOIN device_sessions d ON d.device_id=ge.device_id ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE ge.grant_id=?1 AND ge.device_id=?2 AND d.owner_id=ge.owner_id AND ge.consumed_at IS NULL AND ge.created_at<=?3 AND ge.expires_at>?3 AND d.revoked_at IS NULL AND d.created_at<=?3 AND d.expires_at>?3 AND d.generation=ge.generation AND s.generation=ge.generation AND d.client_kind=?4 AND ${MA}`).bind(row.grant_id,row.device_id,now,this.kind).first():null;
+   const cipher=live?await this.sealing():null;
+   if(live&&cipher){
+    try{out.enrollGrant=await cipher.decrypt(JSON.parse(row.grant_sealed),{ownerId:row.owner_id,recordId:id,serviceId:'exchange-enrollment-grant-v1',receivedAt:row.created_at,expiresAt:row.grant_expires_at});out.enrollGrantExpiresAt=row.grant_expires_at;}catch{out.grantState='unavailable';delete out.enrollGrant;}
+   }else out.grantState='unavailable';
   }
   return out;
  }
@@ -172,6 +229,7 @@ export class NativeSessionService{
   const r=await this.db.batch([
    this.db.prepare('DELETE FROM native_exchanges WHERE exchange_id IN (SELECT exchange_id FROM native_exchanges WHERE expires_at<=?1 ORDER BY expires_at LIMIT ?2)').bind(now,limit),
    this.db.prepare('DELETE FROM native_challenges WHERE challenge_id IN (SELECT challenge_id FROM native_challenges WHERE expires_at<=?1 ORDER BY expires_at LIMIT ?2)').bind(now,limit),
+   this.db.prepare('DELETE FROM native_exchange_outcomes WHERE exchange_id IN (SELECT exchange_id FROM native_exchange_outcomes WHERE expires_at<=?1 ORDER BY expires_at LIMIT ?2)').bind(now,limit),
   ]);return r.map(x=>x.meta.changes);
  }
 }
