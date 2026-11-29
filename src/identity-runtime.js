@@ -1,3 +1,4 @@
+import {createLocalLockRecoveryHttp} from './local-lock-recovery-http.js';
 import {rulesMachineTriggersReady} from './rules-trigger-readiness.js';
 import {createSharingRoutesHttp} from './sharing-routes-http.js';
 import {MachineAccess,MachineReader} from './machine-access.js';
@@ -113,6 +114,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
  const totpRead=lazyHttp(()=>createTotpReadHttp({db,sessions,generator:{generateForActor:async(...args)=>(await encrypted()).generator.generateForActor(...args)},native:nativeOn,extensionOrigins:extensionHttp?extension.origins??[]:null,clock}));
  // Authenticated, device/owner/action-bound passkey ceremonies (step-up, register) must verify an assertion from either client: web origin plus the configured android signer. Without a signer this is exactly the web service.
  const managedPasskeys=nativeOn&&nativeOrigins.length?new PasskeyService(db,{clock,verifier:new PasskeyVerifier({androidOrigins:nativeOrigins})}):passkeys;
+ const localLockRecovery=lazyHttp(()=>createLocalLockRecoveryHttp({db,sessions,clock,passkeys:managedPasskeys}));
  const totpManage=lazyHttp(()=>createTotpManagementHttp({db,sessions,getSeedCipher:async()=>(await encrypted()).seedCipher,native:nativeOn,clock,passkeys:managedPasskeys}));
  // Transfer (batch import, export) and seed-sync are always mounted; no readiness switches.
  const seedCipherProxy={encrypt:async(...a)=>(await encrypted()).seedCipher.encrypt(...a),decrypt:async(...a)=>(await encrypted()).seedCipher.decrypt(...a)};
@@ -174,6 +176,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
    else if(url.pathname==='/v1/manage/totp-code')handler=totpRead;
    else if(totpBatch&&url.pathname==='/v1/manage/totp-codes')handler=totpBatch;
    else if(['/v1/manage/totp','/v1/manage/totp/begin'].includes(url.pathname))handler=totpManage;
+   else if(url.pathname.startsWith('/v1/manage/local-lock/'))handler=localLockRecovery;
    else if(url.pathname.startsWith('/v1/manage/security/'))handler=security;
    else if(['/v1/manage/first-passkey/begin','/v1/manage/first-passkey/finish'].includes(url.pathname))handler=firstPasskey;
    else if(url.pathname.startsWith('/v1/manage/passkey/add/'))handler=addPasskey;
