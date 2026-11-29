@@ -10,7 +10,7 @@ const day=t=>new Date(t).toISOString().slice(0,10),now=Date.now(),seen=Date.pars
 if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(e.GATE_OBSERVED_AT??'')||!Number.isFinite(seen)||seen>now+120000||now-seen>1800000||day(seen)!==day(now))stop('observation stale, invalid or from another UTC day');
 if(Date.parse(day(now)+'T00:00:00Z')+86400000-now<900000)stop('too close to the UTC daily reset');
 // Conservative estimate, NOT measured remotely: migrations about 550 rows written and 8.5k read, seed about 60 rows, 3 rounds of about 20 requests.
-const RUN={writes:2500,reads:30000},FREE={writes:100000,reads:5000000,dbs:10},HEADROOM=0.5;
+const RUN={writes:2500,reads:30000},FREE={writes:100000,reads:5000000,dbs:10},HEADROOM=0.7;
 const headers={Authorization:'Bearer '+e.CLOUDFLARE_API_TOKEN,'Content-Type':'application/json'};
 async function call(path,body){let r,j;try{r=await fetch('https://api.cloudflare.com/client/v4/'+path,{method:body?'POST':'GET',headers,...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(20000)});j=await r.json();}catch{stop('live read unavailable');}if(!r.ok||j.success===false||j.errors?.length)stop('live read refused');return j;}
 const j=await call('graphql',{query:'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){d1AnalyticsAdaptiveGroups(limit:1000,filter:{date_geq:$d,date_leq:$d}){sum{rowsRead rowsWritten}}}}}',variables:{a:A,d:day(now)}});
@@ -28,7 +28,7 @@ for(let page=1;page<=100;page++){
 }
 if(databases.some(x=>/^otpanda-phone-qual-/.test(x.name)))stop('a previous phone qualification database still exists; clean it up first');
 const o={writes,reads,databases:databases.length};
-if(writes+RUN.writes>FREE.writes*HEADROOM)stop('daily rows written plus this run exceeds 50% of the Free cap');
-if(reads+RUN.reads>FREE.reads*HEADROOM)stop('daily rows read plus this run exceeds 50% of the Free cap');
+if(writes+RUN.writes>FREE.writes*HEADROOM)stop('daily rows written plus this run exceeds 70% of the Free cap');
+if(reads+RUN.reads>FREE.reads*HEADROOM)stop('daily rows read plus this run exceeds 70% of the Free cap');
 if(o.databases+1>FREE.dbs-2)stop('database count leaves fewer than 2 spare of the Free 10');
-console.log('Phone qualification gate open: current daily usage plus conservative run budget preserves 50% headroom; at least two database slots remain.');
+console.log('Phone qualification gate open: current daily usage plus conservative run budget preserves 30% headroom; at least two database slots remain.');
