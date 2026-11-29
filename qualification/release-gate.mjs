@@ -26,11 +26,13 @@ if(!Array.isArray(d.result)||d.result.length>=100||!d.result.some(x=>x.uuid==='6
 // One finite suite at a time. Conservative envelope is not an absolute hard
 // statement ceiling; Free enforcement plus large reserve prevents paid usage.
 const observed={reads:Math.max(reads,p.reads),writes:Math.max(writes,p.writes),databases:Math.max(d.result.length,p.databases)};
-const reserve={reads:100000,writes:10000,databases:1},ceiling={reads:2500000,writes:50000,databases:8};
+const reserve={reads:100000,writes:10000,databases:1},ceiling={reads:4000000,writes:80000,databases:8};
 const exceeded=Object.keys(reserve).filter(k=>observed[k]+reserve[k]>ceiling[k]);
 // Non-secret account-wide counters. Scratch databases are isolated from user
 // data, but consume the same daily account quota. These envelopes remain
 // conservative estimates, not measured per-suite hard upper bounds.
+// Owner approved using more current-account free quota on Nov29. Keep 20%
+// of actual daily free quota for live traffic, plus this per-suite envelope.
 console.log('Release quota evidence: '+JSON.stringify({observed,reserve,ceiling,exceeded,live:{reads,writes,databases:d.result.length},dashboard:p}));
 if(exceeded.length)stop('insufficient free reserve: '+exceeded.join(','));
 console.log('Release qualification gate passed: fresh Free evidence and live reserve.');
