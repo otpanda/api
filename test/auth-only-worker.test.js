@@ -146,3 +146,18 @@ test('desktop device-key production adapter mounts all exact paths with no Origi
  assert.equal((await worker.fetch(request('/auth/desktop/device-key/unknown',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),env)).status,404);
  } finally {db.sqlite.close();}
 });
+
+test('actual production entry mounts only exact native local-lock paths with bearer auth and no browser Origin',async()=>{
+ const db=database(),worker=createAuthOnlyWorker(),env=config(db);
+ try{for(const step of ['begin','finish']){
+  const path='/v1/manage/local-lock/'+step;
+  const options={method:'POST',headers:{'Content-Type':'application/json'},body:'{}'};
+  assert.equal((await worker.fetch(request(path,options),env)).status,401,'outer production entry reaches actual session auth');
+  for(const Origin of [APP,'https://wrong.test'])assert.equal((await worker.fetch(request(path,{...options,headers:{...options.headers,Origin}}),env)).status,403);
+  assert.equal((await worker.fetch(request(path,{method:'GET'}),env)).status,405);
+  assert.equal((await worker.fetch(request(path+'/',options),env)).status,404);
+ }
+ for(const suffix of ['disable','unlock','unknown'])assert.equal((await worker.fetch(request('/v1/manage/local-lock/'+suffix,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),env)).status,404);
+ assert.equal(db.sqlite.prepare('SELECT count(*) n FROM auth_challenges').get().n,0);
+ }finally{db.sqlite.close();}
+});
