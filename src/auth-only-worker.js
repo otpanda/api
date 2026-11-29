@@ -1,3 +1,6 @@
+// Initialize WebAuthn during isolate startup rather than its first request.
+// Keep request CPU qualification and the separate startup check mandatory.
+import '@simplewebauthn/server';
 import {contextCleanupStatus} from './context-config.js';
 import {sharingManagementPaths} from './sharing-routes-http.js';
 // Public auth-only deployment entry. Interactive screens belong to the app.
