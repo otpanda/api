@@ -57,10 +57,13 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
  const actualHub=await hubRuntime.getDurableObjectNamespace('REALTIME_HUB');
  const {proxy,db}=await d1();const browser=await chromium.launch({headless:true});
  try{
+  let queryCount=0;const perRoute={};
+  const statement=st=>new Proxy(st,{get(target,k){if(k==='bind')return(...a)=>statement(target.bind(...a));if(['first','all','run','raw'].includes(k))return(...a)=>{queryCount++;return target[k](...a)};const v=target[k];return typeof v==='function'?v.bind(target):v;}});
+  const measured={prepare:sql=>statement(db.prepare(sql)),batch:ss=>{queryCount+=ss.length;return db.batch(ss)},exec:sql=>{queryCount++;return db.exec(sql)}};
   const {web,pass}=await ownerWeb(db);let virtualNow=0,loseExchange=true,exchangeResults=[];const http=createAuthOnlyWorker({clock:()=>Date.now()+virtualNow}),yes={limit:async()=>({success:true})};
   const exported=await crypto.subtle.exportKey('raw',await crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt','decrypt']));
-  const env={DEPLOYMENT_STAGE:'auth-only',DB:db,ACTIVE_KEY_ID:'v1',ENCRYPTION_KEYRING:JSON.stringify([{id:'v1',key:Buffer.from(exported).toString('base64url')}]),IDENTITY_ADDRESS_LIMIT:yes,IDENTITY_AUTH_GLOBAL_LIMIT:yes,IDENTITY_READ_GLOBAL_LIMIT:yes,REALTIME_HUB:{idFromName:n=>actualHub.idFromName(n),get:id=>({fetch:async(...args)=>{try{const r=await actualHub.get(id).fetch(...args);console.log('HUB',args[0]?.url??args[0],r.status);return r;}catch(e){console.log('HUBERROR',e);throw e;}}})},REALTIME_ADDRESS_LIMIT:yes,REALTIME_GLOBAL_LIMIT:yes,REALTIME_TICKET_LIMIT:yes};
-  const forward=async r=>{Object.defineProperty(r,'cf',{value:{colo:'LHR',httpProtocol:'HTTP/2',tlsVersion:'TLSv1.3'}});return http.fetch(r,env);};
+  const env={DEPLOYMENT_STAGE:'auth-only',DB:measured,ACTIVE_KEY_ID:'v1',ENCRYPTION_KEYRING:JSON.stringify([{id:'v1',key:Buffer.from(exported).toString('base64url')}]),IDENTITY_ADDRESS_LIMIT:yes,IDENTITY_AUTH_GLOBAL_LIMIT:yes,IDENTITY_READ_GLOBAL_LIMIT:yes,REALTIME_HUB:{idFromName:n=>actualHub.idFromName(n),get:id=>({fetch:async(...args)=>{try{const r=await actualHub.get(id).fetch(...args);console.log('HUB',args[0]?.url??args[0],r.status);return r;}catch(e){console.log('HUBERROR',e);throw e;}}})},REALTIME_ADDRESS_LIMIT:yes,REALTIME_GLOBAL_LIMIT:yes,REALTIME_TICKET_LIMIT:yes};
+  const forward=async r=>{Object.defineProperty(r,'cf',{value:{colo:'LHR',httpProtocol:'HTTP/2',tlsVersion:'TLSv1.3'}});const before=queryCount;const result=await http.fetch(r,env);const path=new URL(r.url).pathname;const used=queryCount-before;perRoute[path]=Math.max(perRoute[path]??0,used);assert.ok(used<=50,path+' exceeds 50 local statement calls: '+used);return result;};
   const call=(path,body,headers={})=>forward(post(path,body,{'CF-Connecting-IP':'192.0.2.22',...headers}));
   const bearer={authorization:'Bearer '+web.access};
   const ctx=await browser.newContext();
@@ -137,5 +140,6 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
   assert.equal(await db.prepare("SELECT 1 FROM phone_signin_delegations WHERE delegation_id='orphan-del'").first(),null);
 
 
+  console.log('LOCAL_QUERY_MAXIMA',JSON.stringify(perRoute));
  }finally{await browser.close();await proxy.dispose();await hubRuntime.dispose();}
 });
