@@ -133,3 +133,16 @@ test('actual auth-only ready reports cached read-only context health for off, va
   }finally{raw.sqlite.close();}
  }
 });
+
+test('desktop device-key production adapter mounts all exact paths with no Origin and bearer auth, no flag', async()=>{
+ const db=database(),worker=createAuthOnlyWorker(),env=config(db);
+ try { for(const step of ['enroll-begin','enroll-finish','enroll-status','adopt-begin','adopt-finish']) {
+  const path='/auth/desktop/device-key/'+step;
+  const post=headers=>worker.fetch(request(path,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:'{}'}),env,{waitUntil(){}});
+  assert.equal((await post({})).status,401,path+' mounted through outer Worker and edge host');
+  assert.equal((await post({Origin:APP})).status,403,path+' browser origin denied');
+  assert.equal((await worker.fetch(request(path),env)).status,405,path+' POST only');
+ }
+ assert.equal((await worker.fetch(request('/auth/desktop/device-key/unknown',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),env)).status,404);
+ } finally {db.sqlite.close();}
+});
