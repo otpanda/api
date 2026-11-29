@@ -14,6 +14,7 @@
     "db:local": "wrangler d1 migrations apply otpanda --local"
   },
   "dependencies": {
+    "@noble/hashes": "2.4.0",
     "@simplewebauthn/server": "14.1.0",
     "oauth4webapi": "3.8.9"
   },

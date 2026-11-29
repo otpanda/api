@@ -1,5 +1,18 @@
 // RFC 4226 / RFC 6238 primitives. No storage, networking or logging.
+// SHA-1 codes use @noble/hashes (maintained, audited, dependency-free): an HOTP message is a
+// single 8-byte counter, so the measured batch-horizon hot path (one key import plus one
+// crypto.subtle round trip per code) is dominated by per-call subtle overhead, not hashing.
+// SHA-256/SHA-512 stay on crypto.subtle. hmac.create() holds key schedule state for one
+// entry only; it is destroyed after use and every clone destroys itself in digestInto, so
+// zeroization is best-effort, same as before. Correctness is pinned by the RFC 4226/6238
+// vectors and differential tests against crypto.subtle, including boundary fixtures.
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha1 } from '@noble/hashes/legacy.js';
 const ALGORITHMS = new Set(['SHA-1', 'SHA-256', 'SHA-512']);
+function truncate(digest, digits) {
+  const offset = digest[digest.length - 1] & 15;
+  return String((new DataView(digest.buffer, digest.byteOffset).getUint32(offset) & 0x7fffffff) % 10 ** digits).padStart(digits, '0');
+}
 
 export function decodeBase32(encoded) {
   if (typeof encoded !== 'string' || !encoded.length) throw new TypeError('Base32 secret required');
@@ -29,11 +42,20 @@ export async function hotp(secret, counter, { digits = 6, algorithm = 'SHA-1' } 
   if (typeof counter !== 'bigint' || counter < 0n || counter > 0xffffffffffffffffn) throw new RangeError('Invalid counter');
   const message = new Uint8Array(8);
   new DataView(message.buffer).setBigUint64(0, counter);
+  if (algorithm === 'SHA-1') {
+    const mac = hmac.create(sha1, secret);
+    const digest = new Uint8Array(20);
+    try {
+      mac.update(message);
+      mac.digestInto(digest); // destroys the clone's key state
+      return truncate(digest, digits);
+    } finally {
+      mac.destroy();
+    }
+  }
   const key = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: algorithm }, false, ['sign']);
   const digest = new Uint8Array(await crypto.subtle.sign('HMAC', key, message));
-  const offset = digest.at(-1) & 15;
-  const number = new DataView(digest.buffer).getUint32(offset) & 0x7fffffff;
-  return String(number % 10 ** digits).padStart(digits, '0');
+  return truncate(digest, digits);
 }
 
 export async function totp(secret, { unixSeconds, period = 30, digits = 6, algorithm = 'SHA-1' } = {}) {
@@ -52,14 +74,27 @@ export async function totpWindow(secret, { unixSeconds, period = 30, digits = 6,
   if (!ALGORITHMS.has(algorithm)) throw new RangeError('Unsupported HMAC algorithm');
   if (!Number.isInteger(count) || count < 1 || count > 64) throw new RangeError('Invalid window count');
   const first = BigInt(Math.floor(unixSeconds / period));
-  const key = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: algorithm }, false, ['sign']);
   const codes = [];
+  if (algorithm === 'SHA-1') {
+    const mac = hmac.create(sha1, secret);
+    try {
+      const message = new Uint8Array(8), view = new DataView(message.buffer), digest = new Uint8Array(20);
+      for (let i = 0n; i < BigInt(count); i++) {
+        view.setBigUint64(0, first + i);
+        mac.clone().update(message).digestInto(digest); // the clone destroys itself
+        codes.push(truncate(digest, digits));
+      }
+    } finally {
+      mac.destroy();
+    }
+    return codes;
+  }
+  const key = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: algorithm }, false, ['sign']);
   for (let i = 0n; i < BigInt(count); i++) {
     const message = new Uint8Array(8);
     new DataView(message.buffer).setBigUint64(0, first + i);
     const digest = new Uint8Array(await crypto.subtle.sign('HMAC', key, message));
-    const offset = digest.at(-1) & 15;
-    codes.push(String((new DataView(digest.buffer).getUint32(offset) & 0x7fffffff) % 10 ** digits).padStart(digits, '0'));
+    codes.push(truncate(digest, digits));
   }
   return codes;
 }
