@@ -4,7 +4,7 @@
 import {json} from './sessions.js';
 import {createDeviceSessionAuth} from './device-session-auth.js';
 import {base64urlEncode,digestToHex} from './tokens.js';
-import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA} from './session-method.js';
+import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
 import {hashText} from './sessions.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io';
 export const TICKET_TTL_MS=30_000,SOCKET_MAX_MS=300_000,MAX_TICKETS=4,SUBPROTOCOL='otpanda.v1';

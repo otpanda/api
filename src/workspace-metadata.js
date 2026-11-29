@@ -1,4 +1,4 @@
-import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA} from './session-method.js';
+import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
 // Skew limit: an edit stamped further ahead of server time fails typed
 // clock_skew (retryable) and is NEVER restamped: clamping would falsify the
 // edit's identity. The response carries serverTime so a client with a

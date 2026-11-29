@@ -1,7 +1,7 @@
 // Native Android sessions, isolated. A native device is created only inside the one-use PKCE
 // claim; the Keystore P-256 public key is bound there and nowhere else. There is no bearer
 // refresh secret: renewal and logout are signed server nonces. Device ID alone is never authority.
-import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA} from './session-method.js';
+import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA,SESSION_METHOD_JOIN_DELEGATED as MJD,SESSION_METHOD_ACTIVE_DELEGATED as MAD} from './session-method.js';
 import {generateAccessToken,parseAccessToken,digestSecret,digestToHex,base64urlDecode} from './tokens.js';
 import {importRenewalKey} from './access-renewal.js';
 import {pkceChallenge} from './browser-exchanges.js';
@@ -33,7 +33,7 @@ export function nativeMessage({purpose,deviceId,nonce,expiresAt,profile=NATIVE_P
  return new TextEncoder().encode([profile.domain,profile.endpoints[purpose],deviceId,nonce,String(expiresAt)].join('\n'));
 }
 async function digest(token){const p=parseAccessToken(token);return p?{id:p.tokenId,hash:digestToHex(await digestSecret(p.secret))}:undefined;}
-const ACTIVE=(n,kind)=>`d.revoked_at IS NULL AND d.created_at<=?${n} AND d.expires_at>?${n} AND ${MA} AND s.generation=d.generation AND d.client_kind='${kind}'`;
+const ACTIVE=(n,kind)=>`d.revoked_at IS NULL AND d.created_at<=?${n} AND d.expires_at>?${n} AND ${MAD} AND s.generation=d.generation AND d.client_kind='${kind}'`;
 export class NativeSessionService{
  constructor(db,{clock=Date.now,profile=NATIVE_PROFILE,cipher=null,loadCipher=null}={}){if(!['android','extension','desktop'].includes(profile?.kind))throw new TypeError('Known session profile required');this.db=db;this.clock=clock;this.profile=profile;this.kind=profile.kind;this.cipher=cipher;this.loadCipher=loadCipher;this.redirectOk=profile.redirect??(u=>profile.redirects.includes(u));}
  async sealing(){return this.cipher??(this.loadCipher?await this.loadCipher().catch(()=>null):null);}
@@ -158,14 +158,14 @@ export class NativeSessionService{
   const secret=generateAccessToken(),hash=digestToHex(await digestSecret(secret.secret)),now=this.now(),expiresAt=now+CHALLENGE_TTL;
   const out={deviceId:typeof deviceId==='string'?deviceId:'',nonce:secret.token,expiresAt};
   if(!['renew','logout'].includes(purpose)||typeof deviceId!=='string'||!ID.test(deviceId))return out;
-  await this.db.prepare(`INSERT INTO native_challenges (challenge_id,secret_digest,device_id,purpose,created_at,expires_at) SELECT ?1,?2,d.device_id,?4,?3,?5 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?6 AND ${ACTIVE(3,this.kind)} AND (SELECT count(*) FROM native_challenges WHERE device_id=d.device_id AND used_at IS NULL AND expires_at>?3)<${MAX_OUTSTANDING}`).bind(secret.tokenId,hash,now,purpose,expiresAt,deviceId).run();
+  await this.db.prepare(`INSERT INTO native_challenges (challenge_id,secret_digest,device_id,purpose,created_at,expires_at) SELECT ?1,?2,d.device_id,?4,?3,?5 FROM device_sessions d ${MJD} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?6 AND ${ACTIVE(3,this.kind)} AND (SELECT count(*) FROM native_challenges WHERE device_id=d.device_id AND used_at IS NULL AND expires_at>?3)<${MAX_OUTSTANDING}`).bind(secret.tokenId,hash,now,purpose,expiresAt,deviceId).run();
   return out;
  }
  // Shared by renew and logout. Verify first (a bad signature spends nothing), then spend the nonce atomically with the effect.
  async verified({deviceId,nonce,expiresAt,signature,purpose}){
   if(typeof deviceId!=='string'||!ID.test(deviceId)||typeof signature!=='string'||!SIG.test(signature)||!Number.isSafeInteger(expiresAt))return undefined;
   const n=await digest(nonce);if(!n)return undefined;const now=this.now();
-  const row=await this.db.prepare(`SELECT k.public_key FROM native_challenges c JOIN device_sessions d ON d.device_id=c.device_id ${MJ} JOIN account_security s ON s.owner_id=d.owner_id JOIN native_keys k ON k.device_id=d.device_id WHERE c.challenge_id=?1 AND c.secret_digest=?2 AND c.device_id=?4 AND c.purpose=?5 AND c.used_at IS NULL AND c.expires_at=?6 AND c.created_at<=?3 AND c.expires_at>?3 AND ${ACTIVE(3,this.kind)}`).bind(n.id,n.hash,now,deviceId,purpose,expiresAt).first();
+  const row=await this.db.prepare(`SELECT k.public_key FROM native_challenges c JOIN device_sessions d ON d.device_id=c.device_id ${MJD} JOIN account_security s ON s.owner_id=d.owner_id JOIN native_keys k ON k.device_id=d.device_id WHERE c.challenge_id=?1 AND c.secret_digest=?2 AND c.device_id=?4 AND c.purpose=?5 AND c.used_at IS NULL AND c.expires_at=?6 AND c.created_at<=?3 AND c.expires_at>?3 AND ${ACTIVE(3,this.kind)}`).bind(n.id,n.hash,now,deviceId,purpose,expiresAt).first();
   if(!row)return undefined;
   const key=await importRenewalKey(row.public_key);if(!key)return undefined;
   let ok=false;try{ok=await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,base64urlDecode(signature,64),nativeMessage({purpose,deviceId,nonce,expiresAt,profile:this.profile}));}catch{}
@@ -174,7 +174,7 @@ export class NativeSessionService{
  async renew({deviceId,nonce,expiresAt,signature}){
   const v=await this.verified({deviceId,nonce,expiresAt,signature,purpose:'renew'});if(!v)return {status:'denied'};
   const access=generateAccessToken(),hash=digestToHex(await digestSecret(access.secret)),at=this.now();
-  const guard=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?3 AND ${ACTIVE(4,this.kind)})`;
+  const guard=`EXISTS(SELECT 1 FROM device_sessions d ${MJD} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?3 AND ${ACTIVE(4,this.kind)})`;
   const results=await this.db.batch([
    // Single winner: only an unused, unexpired nonce of this device and purpose under current guards.
    this.db.prepare(`UPDATE native_challenges SET used_at=?4,receipt=?5 WHERE challenge_id=?1 AND secret_digest=?2 AND device_id=?3 AND purpose='renew' AND used_at IS NULL AND expires_at>?4 AND ${guard}`).bind(v.nonceId,v.hash,deviceId,at,access.tokenId),

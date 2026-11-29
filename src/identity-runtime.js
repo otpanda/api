@@ -1,3 +1,5 @@
+import {PhoneSigninService} from './phone-signin.js';
+import {createPhoneSigninHttp} from './phone-signin-http.js';
 import {createLocalLockRecoveryHttp} from './local-lock-recovery-http.js';
 import {rulesMachineTriggersReady} from './rules-trigger-readiness.js';
 import {createSharingRoutesHttp} from './sharing-routes-http.js';
@@ -146,6 +148,18 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
  // kind is validated inside this handler; a request never picks the kind by path, body or Origin.
  const desktopDeviceKey=lazyHttp(()=>createDeviceKeyHttp({db,sessions,enrollment:new GoogleDeviceEnrollment(db,{clock,kind:'desktop'}),keys:new DurableDeviceKeys(db,{clock}),clock,profile:DEVICE_KEY_PROFILES.desktop}));
  const approvals=lazyHttp(()=>createApprovalsHttp({db,sessions,approvals:new EnrolledApprovals(db,{clock,keys:new DurableDeviceKeys(db,{clock})}),clock}));
+ const phoneSignin=lazyHttp(()=>createPhoneSigninHttp({db,origin:'https://otpanda.github.io',clock,resolveUser:token=>token?sessions.authenticate(token):null,
+  // Requester wait socket rides the SAME hub namespace as account realtime,
+  // keyed per request so no account exists or is needed. Inactive without realtime.
+  connect:realtime?({requestId,closeAt},request)=>realtime.connect({ownerId:'phone-signin-wait:'+requestId,deviceId:'r-'+requestId,closeAt},request):undefined,
+  service:new PhoneSigninService(db,{clock,passkeys:managedPasskeys,durableKeys:new DurableDeviceKeys(db,{clock}),loadCipher:async()=>(await encrypted()).cipher,
+   // Content-free hub fan-out: a bind or decision pokes the approver account
+   // hub (Home pending list refetches via the bearer pending route); a
+   // decision also pokes the requester wait socket. No content crosses.
+   notify:realtime?async event=>{
+    if(event?.type==='bound'){await realtime.deliver(event.ownerId,{v:1,t:'changed'});await realtime.deliver('phone-signin-wait:'+event.requestId,{v:1,t:'changed'});}
+    else if(event?.type==='decided'){await realtime.deliver(event.ownerId,{v:1,t:'changed'});await realtime.deliver('phone-signin-wait:'+event.requestId,{v:1,t:'changed'});}
+   }:undefined})}));
  const approvalPaths=new Set(APPROVAL_PATHS);
  const deviceKeyPaths=new Set(['enroll-begin','enroll-finish','enroll-status','adopt-begin','adopt-finish'].map(p=>'/v1/manage/device-key/'+p));
  const desktopDeviceKeyPaths=new Set(['enroll-begin','enroll-finish','enroll-status','adopt-begin','adopt-finish'].map(p=>'/auth/desktop/device-key/'+p));
@@ -164,6 +178,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
    let handler;
    if(url.pathname.startsWith('/v1/manage/sharing/')||url.pathname.startsWith('/v1/manage/machine/')||url.pathname==='/v1/machine/code'||url.pathname==='/v1/machine/accounts'){handler=sharingHttp;if(!handler)return json({error:'not_found'},404);}
    else if(['/auth/extension/realtime/ticket','/auth/extension/realtime'].includes(url.pathname)){handler=realtimeExtensionHttp;if(!handler)return json({error:'not_found'},404);}
+   else if(url.pathname.startsWith('/auth/phone-signin/'))handler=phoneSignin;
    else if(url.pathname.startsWith('/auth/extension/')){handler=extensionHttp;if(!handler)return json({error:'not_found'},404);}
    else if(desktopDeviceKeyPaths.has(url.pathname))handler=desktopDeviceKey;
    else if(url.pathname.startsWith('/auth/desktop/'))handler=desktopHttp;

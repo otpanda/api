@@ -3,7 +3,7 @@
 // mint(), validate exact Origin on exchange(), rate-limit and clean callback URL.
 import { generateAccessToken, parseAccessToken, digestSecret, digestToHex, base64urlEncode } from './tokens.js';
 import {importRenewalKey,firstPartyExpiresAt,MAX_LINEAGES} from './access-renewal.js';
-import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA} from './session-method.js';
+import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
 const MAX_EXCHANGES=32,MAX_ACCESS=64;
 const TTL=60_000,ACCESS=900_000,LEGACY_ACCESS=300_000;
 const ACTIVE=`d.revoked_at IS NULL AND d.created_at<=?3 AND d.expires_at>?3 AND ${MA} AND s.generation=d.generation AND d.client_kind='web'`;

@@ -6,7 +6,7 @@
 // one successor in the same lineage, and extends only the device idle expiry.
 // It mints no refresh cookie, code, session, recognition or fresh-proof, and never
 // touches the auth method. A bad signature spends and revokes nothing.
-import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA} from './session-method.js';
+import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
 import {generateAccessToken,parseAccessToken,digestSecret,digestToHex,base64urlDecode} from './tokens.js';
 export const RENEW_DOMAIN='otpanda-renew-v1',RESUME_DOMAIN='otpanda-renew-resume-v1',RENEW_ENDPOINT='POST /auth/renew',RENEW_SKEW_MS=60_000;
 const ACCESS=900_000,LEGACY_ACCESS=300_000,IDLE=30*24*60*60*1000,MAX_ACCESS=64,MAX_LINEAGES=16;

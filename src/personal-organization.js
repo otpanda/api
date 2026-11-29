@@ -1,4 +1,4 @@
-import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA} from './session-method.js';
+import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
 import {overlayOrganizationWinners,serverStamp,upsertStatement} from './workspace-metadata.js';
 const MAX_BYTES = 131072;
 function identifier(v) { if(typeof v!=='string'||!v.trim()||v.length>256||/[\x00-\x1f\x7f]/.test(v))throw new TypeError('Invalid organization identifier'); return v; }

@@ -1,7 +1,7 @@
 // Internal persistent-session store. No cookie, CORS or token exchange endpoint.
 // Only this server may pass results of cryptographic verification to issue().
 import {protectionGuard} from './extra-verification.js';
-import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA,proofMethod,methodInsert} from './session-method.js';
+import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA,proofMethod,methodInsert} from './session-method.js';
 import { generateAccessToken, parseAccessToken, digestSecret, digestToHex } from './tokens.js';
 // Storage safety ceilings are checked inside the write, not a racy preflight.
 const MAX_DEVICES=50,MAX_ACCESS=64,MAX_REFRESH=10000;

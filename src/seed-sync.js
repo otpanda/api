@@ -7,7 +7,7 @@ import {generateAccessToken,parseAccessToken,digestSecret,digestToHex,base64urlE
 import {importDevicePublicKey} from './device-key-proof.js';
 import {verifySeedSyncProof,PROOF_TTL} from './seed-sync-proof.js';
 import {importClientEphemeral,sealBatch,sha256Hex} from './seed-sync-seal.js';
-import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA} from './session-method.js';
+import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
 export const MAX_BATCH=3,SNAPSHOT_CAP=1000,TOMBSTONE_LIMIT=200,TOMBSTONE_RETENTION=30*86400000,MAX_ACTIVE_KEYS=20,MAX_KEY_CHALLENGES=8,KEY_PULLS_PER_MINUTE=12,MAX_ENROLL_CHALLENGES=32;
 export const ALGORITHMS=Object.freeze(['SHA-1','SHA-256','SHA-512']);
 const keyText=j=>JSON.stringify({kty:j.kty,crv:j.crv,x:j.x,y:j.y});

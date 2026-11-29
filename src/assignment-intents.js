@@ -2,7 +2,7 @@ import {readers,automations,pinnedAudience} from './action-audience.js';
 // Internal assignment-only orchestration, unmounted. Auth comes from the HTTP
 // adapter, never owner/device fields taken from an untrusted request body.
 import {hashText} from './sessions.js';
-import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA} from './session-method.js';
+import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
 import {DurableDeviceKeys} from './durable-device-keys.js';
 import {parseAccessToken} from './tokens.js';
 import {describeRule} from './assignment-rule.js';

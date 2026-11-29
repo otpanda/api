@@ -9,7 +9,7 @@ import {PasskeyService} from './passkey-service.js';
 import {hashText,json,takeRateLimit} from './sessions.js';
 import {createDeviceSessionAuth} from './device-session-auth.js';
 import {importClientEphemeral,sealExport,sha256Hex} from './totp-export-seal.js';
-import {SESSION_METHOD_JOIN,SESSION_METHOD_ACTIVE} from './session-method.js';
+import {SESSION_METHOD_JOIN_DELEGATED as SESSION_METHOD_JOIN,SESSION_METHOD_ACTIVE_DELEGATED as SESSION_METHOD_ACTIVE} from './session-method.js';
 import {base64urlDecode} from './tokens.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',BASE='/v1/manage/totp/';
 export const MAX_EXPORT_ENTRIES=200,LIST_PAGE=100,MAX_BODY_BYTES=32768,HOUR=3600000;
