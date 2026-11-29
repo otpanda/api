@@ -415,7 +415,9 @@ test('management routes: strict transport, schema, auth, and no token in URL', a
 const TOKEN_RE = /^[A-Za-z0-9_-]{32,512}$/;
 test('management routes: full invite -> accept -> machine profile -> token -> read flow', async () => {
   const { db, post, access, reader } = await http();
-  const inv = await (await post('/v1/manage/sharing/invite/create', 'own', { mode: 'deny', entryIds: ['e3'], canDelegate: true, ttlSeconds: 3600 })).json();
+  // Deny creation is retired at the HTTP boundary (user decision, Nov 29): a legacy deny invite is
+  // planted store-side (the store still holds deny), then accepted and enforced exactly as stored.
+  const inv = await access.createInvite(V.own, { mode: 'deny', entryIds: ['e3'], canDelegate: true }, 3600000, NOW);
   assert.equal((await post('/v1/manage/sharing/invite/accept', 'own', { token: inv.token })).status, 404, 'owner cannot accept');
   const acc = await post('/v1/manage/sharing/invite/accept', 'rec', { token: inv.token });
   assert.equal(acc.status, 200); assert.deepEqual(await acc.json(), { ok: true, mode: 'deny', canDelegate: true });

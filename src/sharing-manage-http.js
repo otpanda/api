@@ -3,21 +3,25 @@ import { createDeviceSessionAuth } from './device-session-auth.js';
 const API = 'https://otpanda-api.abrahammurciano.workers.dev', APP = 'https://otpanda.github.io', cors = { 'Access-Control-Allow-Origin': APP, Vary: 'Origin' };
 const ID = /^[A-Za-z0-9_-]{1,128}$/, TOKEN = /^[A-Za-z0-9_-]{32,512}$/;
 const MODES = ['all', 'allow', 'deny'];
+// NEW deny writes are retired (user decision 2026-11-29): only 'all' (including future entries) and explicit
+// 'allow' lists can be written through this boundary. Existing deny invites, grants and profiles are NOT
+// migrated or widened: they stay listed, accepted and enforced exactly as stored until edited or revoked.
+const LIVE = b => b.mode !== 'deny';
 const IDS = v => Array.isArray(v) && v.length <= 500 && v.every(x => typeof x === 'string' && ID.test(x));
 const TERMS = b => MODES.includes(b.mode) && IDS(b.entryIds) && typeof b.canDelegate === 'boolean';
 // Strict body schemas. Tokens only ever travel in POST bodies (never URLs, so never in access logs or Referer);
 // raw machine and invite tokens are returned once, in a no-store response body.
 const ROUTES = {
-  '/v1/manage/sharing/invite/create': { keys: 'canDelegate,entryIds,mode,ttlSeconds', ok: b => TERMS(b) && Number.isSafeInteger(b.ttlSeconds) },
+  '/v1/manage/sharing/invite/create': { keys: 'canDelegate,entryIds,mode,ttlSeconds', ok: b => TERMS(b) && LIVE(b) && Number.isSafeInteger(b.ttlSeconds) },
   '/v1/manage/sharing/invite/list': {keys:'',ok:()=>true},
   '/v1/manage/sharing/invite/revoke': { keys: 'inviteId', ok: b => ID.test(b.inviteId ?? '') },
   '/v1/manage/sharing/invite/accept': { keys: 'token', ok: b => TOKEN.test(b.token ?? '') },
-  '/v1/manage/sharing/grant/update': { keys: 'canDelegate,contactRef,entryIds,mode', ok: b => TERMS(b) && /^[0-9a-f]{32}$/.test(b.contactRef ?? '') },
-  '/v1/manage/sharing/grant/create': { keys: 'canDelegate,contactRef,entryIds,mode', ok: b => TERMS(b) && /^[0-9a-f]{32}$/.test(b.contactRef ?? '') },
+  '/v1/manage/sharing/grant/update': { keys: 'canDelegate,contactRef,entryIds,mode', ok: b => TERMS(b) && LIVE(b) && /^[0-9a-f]{32}$/.test(b.contactRef ?? '') },
+  '/v1/manage/sharing/grant/create': { keys: 'canDelegate,contactRef,entryIds,mode', ok: b => TERMS(b) && LIVE(b) && /^[0-9a-f]{32}$/.test(b.contactRef ?? '') },
   '/v1/manage/sharing/contacts/list': { keys: '', ok: () => true },
   '/v1/manage/sharing/contacts/remove': { keys: 'contactRef', ok: b => /^[0-9a-f]{32}$/.test(b.contactRef ?? '') },
   '/v1/manage/sharing/grant/revoke': { keys: 'contactRef', ok: b => /^[0-9a-f]{32}$/.test(b.contactRef ?? '') },
-  '/v1/manage/machine/profile/create': { keys: 'entryIds,mode,name', ok: b => MODES.includes(b.mode) && IDS(b.entryIds) && typeof b.name === 'string' && b.name.trim().length >= 1 && b.name.length <= 120 },
+  '/v1/manage/machine/profile/create': { keys: 'entryIds,mode,name', ok: b => MODES.includes(b.mode) && LIVE(b) && IDS(b.entryIds) && typeof b.name === 'string' && b.name.trim().length >= 1 && b.name.length <= 120 },
   '/v1/manage/machine/profiles/list': { keys: '', ok: () => true },
   '/v1/manage/machine/entries/list': { keys: '', ok: () => true },
   '/v1/manage/machine/token/revoke': { keys: 'profileId,tokenId', ok: b => ID.test(b.profileId ?? '') && ID.test(b.tokenId ?? '') },
