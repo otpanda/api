@@ -160,7 +160,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
    const url=new URL(request.url);
    if(url.origin!=='https://otpanda-api.abrahammurciano.workers.dev')return json({error:'not_found'},404);
    let handler;
-   if(url.pathname.startsWith('/v1/manage/sharing/')||url.pathname.startsWith('/v1/manage/machine/')||url.pathname==='/v1/machine/code'){handler=sharingHttp;if(!handler)return json({error:'not_found'},404);}
+   if(url.pathname.startsWith('/v1/manage/sharing/')||url.pathname.startsWith('/v1/manage/machine/')||url.pathname==='/v1/machine/code'||url.pathname==='/v1/machine/accounts'){handler=sharingHttp;if(!handler)return json({error:'not_found'},404);}
    else if(['/auth/extension/realtime/ticket','/auth/extension/realtime'].includes(url.pathname)){handler=realtimeExtensionHttp;if(!handler)return json({error:'not_found'},404);}
    else if(url.pathname.startsWith('/auth/extension/')){handler=extensionHttp;if(!handler)return json({error:'not_found'},404);}
    else if(desktopDeviceKeyPaths.has(url.pathname))handler=desktopDeviceKey;

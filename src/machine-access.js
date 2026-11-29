@@ -280,6 +280,30 @@ export class MachineAccess {
     const row = await this.db.prepare(`SELECT e.owner_id FROM machine_profiles p JOIN entries e ON e.entry_id=?2 WHERE p.profile_id=?1 AND p.revoked_at IS NULL AND (e.owner_id=p.creator_id OR EXISTS (SELECT 1 FROM entry_readers r WHERE r.entry_id=e.entry_id AND r.recipient_id=p.creator_id AND r.allow_automation=1 AND r.created_at<=?3)) AND ${covers('p', 'machine_profile_entries', 'profile_id', '?2')}`).bind(profileId, entryId, issuedAt).first();
     return row?.owner_id;
   }
+  // Machine account discovery: the SAME effective read authority as canMachineRead, listed as
+  // metadata. Reachable entries appear with or without a current code; the select carries no seed,
+  // code, owner or source. The two authority arms are a UNION, not an OR-join, so each arm uses its
+  // owner/recipient index and rows read grow with the token's reachable entries, not the whole table.
+  // Paging is by opaque entryId: one extra row decides nextCursor, so a full page is never a silent
+  // cut. Every page row is then re-resolved against the live predicate (one query) so a concurrent
+  // narrow, revoke or delete is dropped from an in-flight listing, never released.
+  async listReadableEntries(profileId, issuedAt, { after = null, limit = 100 } = {}) {
+    id(profileId);
+    if (!Number.isSafeInteger(issuedAt)) throw new TypeError('Token issue time required');
+    if (after !== null) id(after);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError('Bounded page size required');
+    const scope = covers('p', 'machine_profile_entries', 'profile_id', 'e.entry_id');
+    const own = `SELECT e.entry_id,e.label,e.account_name,e.service_id FROM machine_profiles p JOIN entries e ON e.owner_id=p.creator_id WHERE p.profile_id=?1 AND p.revoked_at IS NULL AND ${scope}`;
+    const delegated = `SELECT e.entry_id,e.label,e.account_name,e.service_id FROM machine_profiles p JOIN entry_readers r ON r.recipient_id=p.creator_id AND r.allow_automation=1 AND r.created_at<=?2 JOIN entries e ON e.entry_id=r.entry_id WHERE p.profile_id=?1 AND p.revoked_at IS NULL AND ${scope}`;
+    const eligible = `FROM (${own} UNION ${delegated}) u`;
+    const r = await this.db.prepare(`SELECT u.entry_id,u.label,u.account_name,u.service_id ${eligible} WHERE (?3 IS NULL OR u.entry_id>?3) ORDER BY u.entry_id LIMIT ?4`).bind(profileId, issuedAt, after, limit + 1).all();
+    const rows = r.results ?? [], page = rows.slice(0, limit), more = rows.length > limit;
+    if (!page.length) return { accounts: [], nextCursor: null };
+    const marks = page.map((_, i) => '?' + (i + 3)).join(',');
+    const still = new Set(((await this.db.prepare(`SELECT u.entry_id ${eligible} WHERE u.entry_id IN (${marks})`).bind(profileId, issuedAt, ...page.map(x => x.entry_id)).all()).results ?? []).map(x => x.entry_id));
+    const accounts = page.filter(x => still.has(x.entry_id)).map(x => ({ entryId: x.entry_id, label: x.label, account: x.account_name ?? '', serviceId: x.service_id }));
+    return { accounts, nextCursor: more ? page[page.length - 1].entry_id : null };
+  }
 }
 
 // One entry, requested source kinds, newest unexpired code per kind. Always
@@ -315,10 +339,25 @@ export class MachineReader {
 }
 
 // GET /v1/machine/code?entry=<id>&source=totp|email|sms|all  (exactly those two params).
-// No listing, no multi-entry, no history. Unknown and unauthorized entries look identical.
+// GET /v1/machine/accounts?after=<entryId>  (no params, or one opaque cursor).
+// No multi-entry code read, no history. Unknown and unauthorized entries look identical; discovery
+// lists only what this token can already read, as metadata, and never a code, seed, owner or source.
 export function createMachineHandler({ access, reader, clock = Date.now, limit = 60 }) {
   return { async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === '/v1/machine/accounts') {
+      if (request.method !== 'GET') return json({ error: 'not_found' }, 404);
+      const grant = await access.verifyToken(bearerToken(request.headers.get('authorization')), clock());
+      if (!grant) return unauthorized();
+      const p = url.searchParams, after = p.getAll('after');
+      if (![...p.keys()].every(k => k === 'after') || after.length > 1 || (after.length === 1 && (!after[0] || after[0].length > 256))) return json({ error: 'bad_request' }, 400);
+      const rate = await takeRateLimit(access.db, 'machine:' + grant.profileId, { now: clock(), limit });
+      if (!rate.allowed) return json({ error: 'rate_limited' }, 429, { 'Retry-After': String(rate.retryAfter), 'Cache-Control': 'no-store' });
+      const result = await access.listReadableEntries(grant.profileId, grant.issuedAt, { after: after[0] ?? null });
+      // Same final snapshot as the code read: a token or profile revoked or expired mid-flight releases nothing.
+      if (!await access.verifyToken(bearerToken(request.headers.get('authorization')), clock())) return unauthorized();
+      return new Response(JSON.stringify(result), { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    }
     if (url.pathname !== '/v1/machine/code' || request.method !== 'GET') return json({ error: 'not_found' }, 404);
     const grant = await access.verifyToken(bearerToken(request.headers.get('authorization')), clock());
     if (!grant) return unauthorized();

@@ -156,6 +156,13 @@ test('machine tokens stay scoped: one account and one code per source, delegatio
     assert.equal((await f.call('/v1/machine/code?entry=' + e1 + '&source=all&x=1', { bearer: minted.token, machine: true })).status, 400);
     assert.equal((await f.call('/v1/machine/code?entry=' + e1 + '&source=all', { machine: true })).status, 401);
 
+    // Discovery lists exactly what this token can read, as metadata only.
+    const listed = await f.call('/v1/machine/accounts', { bearer: minted.token, machine: true });
+    assert.equal(listed.status, 200);
+    assert.equal(listed.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await listed.json(), { accounts: [{ entryId: e1, label: 'Shared entry', account: '', serviceId: 'test' }], nextCursor: null });
+    assert.equal((await f.call('/v1/machine/accounts', { machine: true })).status, 401);
+
     // Recipient machines cannot exceed the parent grant: no delegation yet.
     const blocked = await f.call('/v1/manage/machine/profile/create', { bearer: recipient.issued.access, body: { name: 'm', mode: 'allow', entryIds: [e1] } });
     assert.equal(blocked.status, 400, 'no delegation, no machine profile over the shared entry');
@@ -169,6 +176,8 @@ test('machine tokens stay scoped: one account and one code per source, delegatio
     assert.equal((await f.call('/v1/machine/code?entry=' + e1 + '&source=sms', { bearer: rMinted.token, machine: true })).status, 200);
     // The delegated machine still cannot reach the owner's private entry.
     assert.equal((await f.call('/v1/machine/code?entry=' + e2 + '&source=all', { bearer: rMinted.token, machine: true })).status, 404);
+    // Discovery for the delegated machine: the shared entry only.
+    assert.deepEqual(await (await f.call('/v1/machine/accounts', { bearer: rMinted.token, machine: true })).json(), { accounts: [{ entryId: e1, label: 'Shared entry', account: '', serviceId: 'test' }], nextCursor: null });
 
     // New deny writes are retired at the boundary: refused, and nothing changes.
     assert.equal((await f.call('/v1/manage/sharing/grant/update', { bearer: owner.issued.access, body: { contactRef: ref, mode: 'deny', entryIds: [e1, e2], canDelegate: true } })).status, 400);
@@ -178,6 +187,7 @@ test('machine tokens stay scoped: one account and one code per source, delegatio
     const store = new MachineAccess(f.db);
     assert.ok(await store.updateGrantForContact({ ownerId: owner.account.ownerId, deviceId: owner.issued.deviceId, generation: 0, kind: 'web' }, ref, { mode: 'deny', entryIds: [e1, e2], canDelegate: true }, NOW));
     assert.equal((await f.call('/v1/machine/code?entry=' + e1 + '&source=sms', { bearer: rMinted.token, machine: true })).status, 404);
+    assert.deepEqual(await (await f.call('/v1/machine/accounts', { bearer: rMinted.token, machine: true })).json(), { accounts: [], nextCursor: null }, 'the narrowed grant empties discovery at once');
     // The recipient human read narrows the same way.
     const entries = await (await f.call('/v1/manage/entries', { bearer: recipient.issued.access })).json();
     assert.deepEqual(entries.entries, []);
@@ -194,7 +204,7 @@ test('public auth-only adapter gates sharing and distinct machine token boundary
   const env={DEPLOYMENT_STAGE:'auth-only',AUTH_ONLY_SIGNUP_MODE:'public',SHARING_ENABLED:'1',DB:f.db,ACTIVE_KEY_ID:'adapter',ENCRYPTION_KEYRING:JSON.stringify([{id:'adapter',key:Buffer.alloc(32,7).toString('base64url')}]),IDENTITY_ADDRESS_LIMIT:yes,IDENTITY_AUTH_GLOBAL_LIMIT:yes,IDENTITY_READ_GLOBAL_LIMIT:yes};
   const worker=createAuthOnlyWorker({clock:()=>NOW});
   const req=(path,{method='POST',origin=APP,bearer=owner.issued.access,body={}}={})=>Object.assign(new Request(API+path,{method,headers:{'CF-Connecting-IP':'192.0.2.19',...(origin===null?{}:{Origin:origin}),...(bearer?{Authorization:'Bearer '+bearer}:{}),...(method==='POST'?{'Content-Type':'application/json'}:{})},...(method==='POST'?{body:JSON.stringify(body)}:{})}),{cf:{colo:'TLV',httpProtocol:'HTTP/2',tlsVersion:'TLSv1.3'}});
-  for(const flag of [undefined,'0','true']){const off=createAuthOnlyWorker({clock:()=>NOW});assert.notEqual((await off.fetch(req('/v1/manage/sharing/invite/list'),{...env,SHARING_ENABLED:flag})).status,404,'no readiness gate: '+flag);assert.notEqual((await off.fetch(req('/v1/machine/code?entry=x&source=email',{method:'GET',origin:null}),{...env,SHARING_ENABLED:flag})).status,404);}
+  for(const flag of [undefined,'0','true']){const off=createAuthOnlyWorker({clock:()=>NOW});assert.notEqual((await off.fetch(req('/v1/manage/sharing/invite/list'),{...env,SHARING_ENABLED:flag})).status,404,'no readiness gate: '+flag);assert.notEqual((await off.fetch(req('/v1/machine/code?entry=x&source=email',{method:'GET',origin:null}),{...env,SHARING_ENABLED:flag})).status,404);assert.notEqual((await off.fetch(req('/v1/machine/accounts',{method:'GET',origin:null}),{...env,SHARING_ENABLED:flag})).status,404,'no readiness gate: '+flag);}
   const pre=new Request(API+'/v1/manage/sharing/invite/list',{method:'OPTIONS',headers:{Origin:APP,'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'Authorization, Content-Type'}});
   assert.equal((await worker.fetch(pre,env)).status,204);
   assert.equal((await worker.fetch(req('/v1/manage/sharing/invite/list'),env)).status,200);
@@ -210,7 +220,16 @@ test('public auth-only adapter gates sharing and distinct machine token boundary
   assert.equal((await worker.fetch(req(path,{method:'GET',origin:null}),env)).status,401); // session bearer is never a machine fallback
   const read=await worker.fetch(req(path,{method:'GET',origin:null,bearer:token.token}),env);assert.equal(read.status,200);assert.equal(read.headers.get('Access-Control-Allow-Origin'),null);
   assert.equal((await worker.fetch(req(path+'&entry=other',{method:'GET',origin:null,bearer:token.token}),env)).status,400);
+  const dpath='/v1/machine/accounts';
+  assert.equal((await worker.fetch(req(dpath,{method:'GET',origin:APP,bearer:token.token}),env)).status,403);
+  assert.equal((await worker.fetch(req(dpath,{method:'GET',origin:'https://wrong.test',bearer:token.token}),env)).status,403);
+  assert.equal((await worker.fetch(req(dpath,{method:'GET',origin:null}),env)).status,401); // session bearer is never a machine fallback
+  const discovery=await worker.fetch(req(dpath,{method:'GET',origin:null,bearer:token.token}),env);
+  assert.equal(discovery.status,200);
+  assert.equal(discovery.headers.get('Access-Control-Allow-Origin'),null);
+  assert.deepEqual(await discovery.json(),{accounts:[{entryId:entry,label:'Adapter empty entry',account:'',serviceId:'test'}],nextCursor:null});
   assert.equal((await worker.fetch(req('/v1/manage/machine/token/revoke',{body:{profileId:profile.profileId,tokenId:token.tokenId}}),env)).status,200);
   assert.equal((await worker.fetch(req(path,{method:'GET',origin:null,bearer:token.token}),env)).status,401);
+  assert.equal((await worker.fetch(req(dpath,{method:'GET',origin:null,bearer:token.token}),env)).status,401);
  }finally{f.db.sqlite.close();}
 });

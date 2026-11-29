@@ -15,7 +15,7 @@ export function createSharingRoutesHttp({ db, access, reader, sessions, clock = 
   return {
     async fetch(request, meta) {
       const { pathname } = new URL(request.url);
-      if (pathname === '/v1/machine/code') return machine.fetch(request, meta);
+      if (pathname === '/v1/machine/code' || pathname === '/v1/machine/accounts') return machine.fetch(request, meta);
       if (pathname.startsWith('/v1/manage/sharing/') || pathname.startsWith('/v1/manage/machine/')) return manage.fetch(request, meta);
       return json({ error: 'not_found' }, 404);
     },
