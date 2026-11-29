@@ -78,7 +78,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
  // With realtime configured every query of this isolate is counted, so a post-write drain can only spend what the request left of the
  // Free plan's 50 queries per invocation. Without realtime the database object is used untouched.
  const foreground=createForegroundDrain({db:rawDb,realtime,clock}),db=foreground.db;
- const sessions=new DeviceSessionService(db,{clock}),exchanges=new BrowserExchangeService(db,{clock,redirectUri:'https://otpanda.github.io/app/'}),passkeys=new PasskeyService(db,{clock});
+ const sessions=new DeviceSessionService(db,{clock}),exchanges=new BrowserExchangeService(db,{clock,redirectUri:'https://otpanda.github.io/app/',loadCipher:async()=>(await encrypted()).cipher}),passkeys=new PasskeyService(db,{clock});
  const login=new WebLoginHandoffService(db,{sessions,exchanges,passkeys,clock});
  // Authentication and metadata do not need code encryption. Import code keys
  // only after authorization on a key-dependent read. Cache failures as well.

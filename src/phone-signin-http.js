@@ -17,6 +17,9 @@
 //   'unavailable'.
 import {json,securityHeaders,takeRateLimit} from './sessions.js';
 import {bearerToken} from './http.js';
+import {REQUEST_TTL} from './phone-signin.js';
+import {canonicalClientAddress} from './client-address.js';
+const BEGIN_PER_ADDRESS=8;
 const WAIT_TICKET=/^ps1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})$/;
 const WAIT_SUBPROTOCOL='otpanda.v1';
 const SHAPE={
@@ -45,6 +48,7 @@ async function body(request,shape){
 export function createPhoneSigninHttp({service,db,origin,resolveUser,connect=null,clock=Date.now}={}){
  if(!service||!db||typeof origin!=='string')throw new TypeError('Phone sign-in dependencies required');
  return {async fetch(request,{clientAddress}={}){
+  clientAddress=canonicalClientAddress(clientAddress);
   const url=new URL(request.url);
   const path=url.pathname.replace(/^\/auth\/phone-signin\//,'');
   const oc=request.headers.get('origin');
@@ -82,6 +86,9 @@ export function createPhoneSigninHttp({service,db,origin,resolveUser,connect=nul
   const data=await body(request,SHAPE[path]);
   if(data===undefined)return json({error:'invalid_request'},400,cors);
   if(path==='begin'){
+   // Fixed-window begin allowance per ingress address over the request lifetime (existing hashed rate_buckets, no new retention).
+   const pend=await takeRateLimit(db,'phone-signin:begin-pending:'+clientAddress,{now:clock(),limit:BEGIN_PER_ADDRESS,windowMs:REQUEST_TTL});
+   if(!pend.allowed)return json({error:'rate_limited'},429,{'Retry-After':String(pend.retryAfter),...cors});
    const r=await service.begin({requestKeyJwk:data.request_key_jwk,challenge:data.challenge});
    return r?json(r,200,cors):json({error:'invalid_request'},400,cors);
   }

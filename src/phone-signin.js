@@ -34,7 +34,7 @@ import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA,SESSION_METHOD_JOI
 import {importDevicePublicKey,verifyDeviceKeyProof} from './device-key-proof.js';
 import {pkceChallenge} from './browser-exchanges.js';
 export const WAIT_TICKET_TTL=30_000,WAIT_SOCKET_MAX=300_000,MAX_WAIT_TICKETS=4;
-export const REQUEST_TTL=600_000,IDLE=30*24*60*60*1000,ACCESS=900_000,EXCHANGE_TTL=60_000,SIG_WINDOW=120_000,PROOF_TTL=120_000,MAX_PENDING=16,MAX_DEVICES=50,WEB_CALLBACK='https://otpanda.github.io/app/';
+export const REQUEST_TTL=600_000,IDLE=30*24*60*60*1000,ACCESS=900_000,EXCHANGE_TTL=60_000,SIG_WINDOW=120_000,PROOF_TTL=120_000,MAX_UNBOUND=128,MAX_BOUND_PER_OWNER=8,MAX_DEVICES=50,WEB_CALLBACK='https://otpanda.github.io/app/';
 export const APPROVE_ACTION=id=>`phone-signin:approve:${id}`;
 const ID=/^[A-Za-z0-9_-]{12}$/,NONCE=/^[A-Za-z0-9_-]{16,64}$/,CH=/^[A-Za-z0-9_-]{43}$/,SIG=/^[A-Za-z0-9_-]{86}$/,NUMBER=/^[0-9]{6}$/;
 const KINDS=new Set(['web','desktop','android']);
@@ -63,7 +63,7 @@ export class PhoneSigninService{
   try{await importDevicePublicKey(requestKeyJwk);}catch{return undefined;}
   if(typeof challenge!=='string'||!CH.test(challenge))return undefined;
   const now=this.now(),requestId=generateAccessToken().tokenId,rendezvous=generateAccessToken();
-  const r=await this.db.prepare(`INSERT INTO phone_signin_requests(request_id,request_key_jwk,pkce_challenge,rendezvous_digest,status,created_at,expires_at) SELECT ?1,?2,?3,?4,'pending',?5,?6 WHERE (SELECT count(*) FROM phone_signin_requests WHERE status='pending' AND expires_at>?5)<${MAX_PENDING}`).bind(requestId,JSON.stringify(requestKeyJwk),challenge,digestToHex(await digestSecret(rendezvous.secret)),now,now+REQUEST_TTL).run();
+  const r=await this.db.prepare(`INSERT INTO phone_signin_requests(request_id,request_key_jwk,pkce_challenge,rendezvous_digest,status,created_at,expires_at) SELECT ?1,?2,?3,?4,'pending',?5,?6 WHERE (SELECT count(*) FROM phone_signin_requests WHERE status='pending' AND bound_owner_id IS NULL AND expires_at>?5)<${MAX_UNBOUND}`).bind(requestId,JSON.stringify(requestKeyJwk),challenge,digestToHex(await digestSecret(rendezvous.secret)),now,now+REQUEST_TTL).run();
   return r.meta.changes===1?{requestId,rendezvous:rendezvous.token,expiresAt:now+REQUEST_TTL}:undefined;
  }
  // Read-only ticket state for the requester: request-key possession required,
@@ -168,7 +168,7 @@ async waitTicket({requestId,at,signature}){
   for(let i=choices.length-1;i>0;i--){const j=crypto.getRandomValues(new Uint32Array(1))[0]%(i+1);[choices[i],choices[j]]=[choices[j],choices[i]];}
   const sealed=JSON.stringify(await cipher.encrypt(correct,numberContext(requestId,row.created_at,row.expires_at)));
   const sealedChoices=JSON.stringify(await cipher.encrypt(JSON.stringify(choices),{...numberContext(requestId,row.created_at,row.expires_at),serviceId:'phone-signin-choices-v1'}));
-  const r=await this.db.prepare(`UPDATE phone_signin_requests SET bound_owner_id=?2,bound_device_id=?3,bound_at=?4,rendezvous_digest=NULL,number_digest=?7,sealed_number=?8,sealed_choices=?9 WHERE request_id=?1 AND status='pending' AND expires_at>?4 AND rendezvous_digest=?6 AND bound_owner_id IS NULL AND EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?3 AND d.owner_id=?2 AND d.generation=?5 AND d.revoked_at IS NULL AND d.created_at<=?4 AND d.expires_at>?4 AND ${MA} AND s.generation=d.generation)`).bind(requestId,user.ownerId,user.deviceId,now,user.generation,digestToHex(await digestSecret(parsed.secret)),await hashText(correct),sealed,sealedChoices).run();
+  const r=await this.db.prepare(`UPDATE phone_signin_requests SET bound_owner_id=?2,bound_device_id=?3,bound_at=?4,rendezvous_digest=NULL,number_digest=?7,sealed_number=?8,sealed_choices=?9 WHERE request_id=?1 AND status='pending' AND expires_at>?4 AND rendezvous_digest=?6 AND bound_owner_id IS NULL AND (SELECT count(*) FROM phone_signin_requests q WHERE q.bound_owner_id=?2 AND q.status='pending' AND q.expires_at>?4)<${MAX_BOUND_PER_OWNER} AND EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?3 AND d.owner_id=?2 AND d.generation=?5 AND d.revoked_at IS NULL AND d.created_at<=?4 AND d.expires_at>?4 AND ${MA} AND s.generation=d.generation)`).bind(requestId,user.ownerId,user.deviceId,now,user.generation,digestToHex(await digestSecret(parsed.secret)),await hashText(correct),sealed,sealedChoices).run();
   if(r.meta.changes!==1)return undefined;
   await this.#notify({v:1,type:'bound',ownerId:user.ownerId,requestId});
   return {status:'bound',choices};
@@ -270,7 +270,7 @@ async waitTicket({requestId,at,signature}){
   let access=null,ah=null,exchange=null;
   if(kind==='web'){
    exchange=generateAccessToken();
-   outcome.exchange=exchange.token;outcome.exchangeExpiresAt=now+EXCHANGE_TTL;
+   outcome.exchange=exchange.token;outcome.exchangeExpiresAt=row.expires_at;
   }else{
    access=generateAccessToken();ah=digestToHex(await digestSecret(access.secret));
    outcome.access=access.token;outcome.accessExpiresAt=now+ACCESS;
@@ -281,7 +281,7 @@ async waitTicket({requestId,at,signature}){
    this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,delegation_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?2,g.owner_id,g.delegation_id,g.generation,?5,?3,?3,?4 FROM phone_signin_delegations g JOIN account_security s ON s.owner_id=g.owner_id WHERE g.request_id=?1 AND g.revoked_at IS NULL AND s.generation=g.generation AND (SELECT count(*) FROM device_sessions WHERE owner_id=g.owner_id AND revoked_at IS NULL AND expires_at>?3)<${MAX_DEVICES} AND EXISTS(SELECT 1 FROM phone_signin_requests r WHERE r.request_id=?1 AND r.claim_nonce=?6)`).bind(requestId,dev,now,now+IDLE,kind,claimNonce),
   ];
   if(exchange)stmts.push(
-   this.db.prepare('INSERT INTO browser_exchanges (exchange_id,secret_digest,device_id,challenge,redirect_uri,created_at,expires_at) SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?3)').bind(exchange.tokenId,digestToHex(await digestSecret(exchange.secret)),dev,row.pkce_challenge,WEB_CALLBACK,now,now+EXCHANGE_TTL));
+   this.db.prepare('INSERT INTO browser_exchanges (exchange_id,secret_digest,device_id,challenge,redirect_uri,created_at,expires_at) SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?3)').bind(exchange.tokenId,digestToHex(await digestSecret(exchange.secret)),dev,row.pkce_challenge,WEB_CALLBACK,now,row.expires_at));
   else stmts.push(
    this.db.prepare('INSERT INTO native_keys (device_id,public_key,created_at) SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?1)').bind(dev,jwkToRenewalKey(JSON.parse(row.request_key_jwk)),now),
    this.db.prepare('INSERT INTO device_access_handles (handle_id,secret_digest,device_id,created_at,expires_at) SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM native_keys WHERE device_id=?3)').bind(access.tokenId,ah,dev,now,now+ACCESS));
@@ -327,10 +327,18 @@ async waitTicket({requestId,at,signature}){
  async cleanup({limit=100}={}){
   if(!Number.isSafeInteger(limit)||limit<1||limit>500)throw new TypeError('Bounded cleanup required');
   const now=this.now();
+  // Never-redeemed sweep. Provable from the DURABLE marker, never from missing rows: the marker is set in the
+  // same transaction that consumes the exchange code, so marker IS NULL once no live exchange can exist means
+  // the browser never obtained a session chain. A request is decided before its delegation exists and a claim
+  // must precede request expiry, so past created_at+REQUEST_TTL+EXCHANGE_TTL no exchange can still be live.
+  // One atomic UPDATE (revoke, not delete); redeem needs an unrevoked session and a live exchange, so redeem
+  // and sweep cannot both win. Revoked rows are deleted by the identity cleanup; the delegation frees after.
   const r=await this.db.batch([
+   this.db.prepare(`UPDATE device_sessions SET revoked_at=?1 WHERE device_id IN (SELECT d.device_id FROM device_sessions d JOIN phone_signin_delegations g ON g.delegation_id=d.delegation_id WHERE d.client_kind='web' AND d.revoked_at IS NULL AND g.exchange_redeemed_at IS NULL AND g.created_at<=?3 AND NOT EXISTS(SELECT 1 FROM browser_exchanges x WHERE x.device_id=d.device_id AND x.expires_at>?1) AND NOT EXISTS(SELECT 1 FROM phone_exchange_outcomes o WHERE o.device_id=d.device_id) ORDER BY g.created_at,d.device_id LIMIT ?2)`).bind(now,limit,now-REQUEST_TTL-EXCHANGE_TTL),
    this.db.prepare('DELETE FROM phone_signin_requests WHERE request_id IN (SELECT request_id FROM phone_signin_requests WHERE expires_at<=?1 ORDER BY expires_at,request_id LIMIT ?2)').bind(now,limit),
    this.db.prepare('DELETE FROM phone_signin_delegations WHERE delegation_id IN (SELECT g.delegation_id FROM phone_signin_delegations g WHERE NOT EXISTS(SELECT 1 FROM device_sessions d WHERE d.delegation_id=g.delegation_id) AND g.created_at<=?1 ORDER BY g.created_at,g.delegation_id LIMIT ?2)').bind(now-REQUEST_TTL,limit),
   ]);
-  return r.map(x=>x.meta.changes);
+  // The sweep's own change count is not returned: D1 counts trigger writes (realtime outbox hints) in meta.changes.
+  return r.slice(1).map(x=>x.meta.changes);
  }
 }

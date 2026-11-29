@@ -1,3 +1,5 @@
+import {PhoneSigninService} from '../src/phone-signin.js';
+import {cleanupIdentity} from '../src/identity-cleanup.js';
 import {createAuthOnlyWorker} from '../src/auth-only-worker.js';
 // Mounted phone sign-in flow against a REAL workerd D1 binding (wrangler
 // getPlatformProxy, local): all migrations (incl. 0075) applied through the
@@ -55,7 +57,7 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
  const actualHub=await hubRuntime.getDurableObjectNamespace('REALTIME_HUB');
  const {proxy,db}=await d1();const browser=await chromium.launch({headless:true});
  try{
-  const {web,pass}=await ownerWeb(db);const http=createAuthOnlyWorker(),yes={limit:async()=>({success:true})};
+  const {web,pass}=await ownerWeb(db);let virtualNow=0,loseExchange=true,exchangeResults=[];const http=createAuthOnlyWorker({clock:()=>Date.now()+virtualNow}),yes={limit:async()=>({success:true})};
   const exported=await crypto.subtle.exportKey('raw',await crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt','decrypt']));
   const env={DEPLOYMENT_STAGE:'auth-only',DB:db,ACTIVE_KEY_ID:'v1',ENCRYPTION_KEYRING:JSON.stringify([{id:'v1',key:Buffer.from(exported).toString('base64url')}]),IDENTITY_ADDRESS_LIMIT:yes,IDENTITY_AUTH_GLOBAL_LIMIT:yes,IDENTITY_READ_GLOBAL_LIMIT:yes,REALTIME_HUB:{idFromName:n=>actualHub.idFromName(n),get:id=>({fetch:async(...args)=>{try{const r=await actualHub.get(id).fetch(...args);console.log('HUB',args[0]?.url??args[0],r.status);return r;}catch(e){console.log('HUBERROR',e);throw e;}}})},REALTIME_ADDRESS_LIMIT:yes,REALTIME_GLOBAL_LIMIT:yes,REALTIME_TICKET_LIMIT:yes};
   const forward=async r=>{Object.defineProperty(r,'cf',{value:{colo:'LHR',httpProtocol:'HTTP/2',tlsVersion:'TLSv1.3'}});return http.fetch(r,env);};
@@ -65,7 +67,9 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
   await ctx.route(APP+'/app/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><title>Isolated local phone qualification</title>'}));
   await ctx.route(API+'/**',async route=>{
    const r=route.request();const res=await forward(new Request(r.url(),{method:r.method(),headers:{...r.headers(),'CF-Connecting-IP':'192.0.2.23'},...(r.postData()?{body:r.postData()}:{} )}));
-   await route.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body:Buffer.from(await res.arrayBuffer())});
+   const bytes=Buffer.from(await res.arrayBuffer());
+   if(new URL(r.url()).pathname==='/auth/exchange'&&res.status===200){exchangeResults.push(JSON.parse(bytes));if(loseExchange){loseExchange=false;return route.abort('failed');}}
+   await route.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body:bytes});
   });
   await ctx.routeWebSocket('wss://otpanda-api.abrahammurciano.workers.dev/auth/phone-signin/wait',async route=>{
     // Browser route adapter to the actual runtime socket, no message fixtures.
@@ -107,13 +111,31 @@ test('actual Chromium durable requester through outer Worker and real localD1',a
   const grant=await page.evaluate(()=>OTPandaPhoneRequester.create().claim());
   await page.reload();await page.addScriptTag({content:src});
   assert.deepEqual(await page.evaluate(()=>OTPandaPhoneRequester.create().claim()),grant,'retry after full reload settles same exact grant');
+  virtualNow+=61000; // suspended > the old 60s exchange window, within original approval deadline
   // Actual production bootstrap consumer adopts the requester claim itself.
   await page.addScriptTag({content:readFileSync('/tmp/app-phone-requester/tool/session-bootstrap.js','utf8')});
+  await page.evaluate(async()=>{await OTPandaSession.ready;await OTPandaSession.phoneClaim().then(()=>{throw Error('lost reply must fail locally');},()=>{});});
+  assert.equal(exchangeResults.length,1);assert.equal(await page.evaluate(()=>OTPandaSession.status()),'idle');
+  await page.reload();await page.addScriptTag({content:src});
+  await page.addScriptTag({content:readFileSync('/tmp/app-phone-requester/tool/session-bootstrap.js','utf8')});
   await page.evaluate(async()=>{await OTPandaSession.ready;await OTPandaSession.phoneClaim();});
+  assert.equal(exchangeResults.length,2);assert.deepEqual(exchangeResults[0],exchangeResults[1],'lost committed reply reload returns exact same access and renewal chain');
+  const counts=await db.prepare('SELECT (SELECT count(*) FROM phone_exchange_outcomes) AS outcomes,(SELECT count(*) FROM phone_signin_delegations WHERE exchange_redeemed_at IS NOT NULL) AS redeemed').first();assert.equal(counts.outcomes,1);assert.equal(counts.redeemed,1);
   assert.equal(await page.evaluate(()=>OTPandaSession.status()),'restored');
   const managed=await page.evaluate(()=>OTPandaSession.read('/v1/manage/session'));
   assert.equal(managed.status,200,managed.body);assert.ok(JSON.parse(managed.body).ownerId,managed.body);
   assert.equal(await page.evaluate(()=>OTPandaPhoneRequester.create().resume()),null);
+  const redeemed=await db.prepare('SELECT device_id,delegation_id FROM phone_exchange_outcomes').first();
+  await db.prepare("INSERT INTO phone_signin_delegations(delegation_id,request_id,owner_id,generation,approving_kind,approving_credential_id,created_at) SELECT 'orphan-del','orphan-request',owner_id,generation,approving_kind,approving_credential_id,created_at FROM phone_signin_delegations WHERE delegation_id=?1").bind(redeemed.delegation_id).run();
+  await db.prepare("INSERT INTO device_sessions(device_id,owner_id,delegation_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT 'orphan-device',owner_id,'orphan-del',generation,'web',created_at,last_used_at,expires_at FROM device_sessions WHERE device_id=?1").bind(redeemed.device_id).run();
+  virtualNow+=660000;const phoneService=new PhoneSigninService(db,{clock:()=>Date.now()+virtualNow});
+  await phoneService.cleanup({limit:100});
+  assert.ok((await db.prepare("SELECT revoked_at FROM device_sessions WHERE device_id='orphan-device'").first()).revoked_at,'real D1 sweep marks never-redeemed orphan');
+  assert.equal((await db.prepare('SELECT revoked_at FROM device_sessions WHERE device_id=?1').bind(redeemed.device_id).first()).revoked_at,null,'redeemed session stays active');
+  await cleanupIdentity({db,clock:()=>Date.now()+virtualNow});await phoneService.cleanup({limit:100});
+  assert.equal(await db.prepare("SELECT 1 FROM device_sessions WHERE device_id='orphan-device'").first(),null);
+  assert.equal(await db.prepare("SELECT 1 FROM phone_signin_delegations WHERE delegation_id='orphan-del'").first(),null);
+
 
  }finally{await browser.close();await proxy.dispose();await hubRuntime.dispose();}
 });

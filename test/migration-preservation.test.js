@@ -29,7 +29,7 @@ function seed(sqlite) {
   run("INSERT INTO rule_intents(intent_id,owner_id,device_id,generation,operation,subject_id,source_id,entry_id,entry_revision,subject_json,action_digest,created_at,expires_at,consumed_at,retired_at,result_expires_at) VALUES('ri1','owner','dev1',0,'review','sub',NULL,'entry',1,'{}',?,?,?,NULL,NULL,?)", H, NOW, NOW + 1, NOW + 1);
 }
 test('0071 preserves every affected table row-for-row on a populated database, with triggers and clean FK check', () => {
-  const db = database(':memory:', { skip: ['0071_desktop_client_kind.sql', '0072_share_by_email.sql', '0073_exchange_outcomes.sql', '0075_phone_signin.sql'] });
+  const db = database(':memory:', { skip: ['0071_desktop_client_kind.sql', '0072_share_by_email.sql', '0073_exchange_outcomes.sql', '0075_phone_signin.sql', '0076_phone_exchange_replay.sql'] });
   try {
     seed(db.sqlite);
     const before = Object.fromEntries(AFFECTED.map(t => [t, db.sqlite.prepare('SELECT * FROM ' + t).all()]));
@@ -47,12 +47,12 @@ test('0071 preserves every affected table row-for-row on a populated database, w
 });
 
 test('0075 preserves every affected table row-for-row on a populated database, with triggers, clean FK check and the widened method CHECK', () => {
-  const db = database(':memory:', { skip: ['0075_phone_signin.sql'] });
+  const db = database(':memory:', { skip: ['0075_phone_signin.sql', '0076_phone_exchange_replay.sql'] });
   try {
     seed(db.sqlite);
     const affected = AFFECTED.filter(t => t !== 'native_exchanges');
     const before = Object.fromEntries(affected.map(t => [t, db.sqlite.prepare('SELECT * FROM ' + t).all()]));
-    db.migrate('0075_phone_signin.sql');
+    db.migrate('0075_phone_signin.sql');db.migrate('0076_phone_exchange_replay.sql');
     for (const t of affected) {
       let rows = db.sqlite.prepare('SELECT * FROM ' + t).all();
       if (t === 'device_sessions') rows = rows.map(r => { assert.equal(r.delegation_id, null, 'existing rows carry no delegation'); const rest = Object.assign(Object.create(null), r); delete rest.delegation_id; return rest; });

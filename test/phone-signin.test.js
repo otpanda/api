@@ -154,7 +154,7 @@ test('web claim mints a browser exchange once; identical retry returns the ident
  assert.equal(await x.service.claim({requestId:b.requestId,verifier:'w'.repeat(64),claimNonce:nonce,at:NOW,signature:await sig(NOW),kind:'web'}),undefined);
  const c=await x.service.claim({requestId:b.requestId,verifier,claimNonce:nonce,at:NOW,signature:await sig(NOW),kind:'web'});
  assert.equal(c.outcome,'claimed');assert.ok(c.exchange);assert.equal(c.access,undefined,'web claim never returns a raw access token');
- assert.equal(c.exchangeExpiresAt,NOW+60000);
+ assert.equal(c.exchangeExpiresAt,b.expiresAt);
  const ds=x.db.sqlite.prepare('SELECT delegation_id,client_kind FROM device_sessions WHERE device_id=?').get(c.deviceId);
  assert.ok(ds.delegation_id&&ds.client_kind==='web','delegated web session persisted with its delegation');
  const row=x.db.sqlite.prepare('SELECT challenge,redirect_uri,expires_at FROM browser_exchanges WHERE device_id=?').get(c.deviceId);

@@ -115,7 +115,12 @@ test('mounted phone sign-in on real workerd D1: full flow, real resolver, real r
   const wrongOrigin=await call('/auth/exchange',{code:claim.exchange,verifier,redirect_uri:CALLBACK,renewal_key:renewalKey});assert.equal(wrongOrigin.status,403);
   const exchange=await call('/auth/exchange',{code:claim.exchange,verifier,redirect_uri:CALLBACK,renewal_key:renewalKey},{Origin:APP});assert.equal(exchange.status,200,await exchange.clone().text());
   const redeemed=await exchange.json();
-  const replay=await call('/auth/exchange',{code:claim.exchange,verifier,redirect_uri:CALLBACK,renewal_key:renewalKey},{Origin:APP});assert.equal(replay.status,401);
+  const replay=await call('/auth/exchange',{code:claim.exchange,verifier,redirect_uri:CALLBACK,renewal_key:renewalKey},{Origin:APP});assert.equal(replay.status,200,'identical phone redeem replays the SAME sealed outcome (lost-response recovery)');
+  assert.deepEqual(await replay.json(),redeemed,'same access and renewal chain, no second chain');
+  const otherPair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']),otherJwk=await crypto.subtle.exportKey('jwk',otherPair.publicKey);
+  const otherKey=enc(Uint8Array.from([4,...base64urlDecode(otherJwk.x,32),...base64urlDecode(otherJwk.y,32)]));
+  assert.equal((await call('/auth/exchange',{code:claim.exchange,verifier,redirect_uri:CALLBACK,renewal_key:otherKey},{Origin:APP})).status,401,'a different renewal key never replays');
+  assert.equal((await call('/auth/exchange',{code:claim.exchange,verifier:'q'.repeat(64),redirect_uri:CALLBACK,renewal_key:renewalKey},{Origin:APP})).status,401,'a different verifier never replays');
 
   assert.ok(redeemed?.access&&redeemed?.renewal?.lineageId,'delegated exchange redeems to first-party material');
   const who=await sessions.authenticate(redeemed.access);

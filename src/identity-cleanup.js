@@ -8,7 +8,7 @@ const TABLES=Object.freeze([
  ['assignment_intents','result_expires_at'],
  ['browser_logout_bindings','expires_at'],['auth_challenges','expires_at'],['passkey_ceremonies','expires_at'],
  ['passkey_signups','expires_at'],['web_signup_starts','expires_at'],['signup_mail_bindings','expires_at'],['web_login_starts','expires_at'],
- ['web_login_handoffs','expires_at'],['browser_exchanges','expires_at'],
+ ['web_login_handoffs','expires_at'],['browser_exchanges','expires_at'],['phone_exchange_outcomes','expires_at'],
  ['native_exchanges','expires_at'],['native_exchange_outcomes','expires_at'],['native_challenges','expires_at'],['native_google_nonces','expires_at'],['device_access_handles','expires_at'],['incoming_codes','expires_at'],
  ['entry_tokens','expires_at'],['realtime_tickets','expires_at'],['rate_buckets','resets_at'],
 ]);
