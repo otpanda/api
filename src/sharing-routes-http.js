@@ -8,9 +8,9 @@ import { createMachineHandler } from './machine-access.js';
 // No environment is provisioned here and no authorization decision is made
 // in this module: every check stays inside the composed handlers.
 export {sharingManagementPaths} from './sharing-manage-http.js';
-export function createSharingRoutesHttp({ db, access, reader, sessions, clock = Date.now, native = false } = {}) {
+export function createSharingRoutesHttp({ db, access, reader, sessions, clock = Date.now, native = false, deliver } = {}) {
   if (!db || !access || !reader || !sessions) throw new TypeError('Complete sharing route dependencies required');
-  const manage = createSharingManageHttp({ db, access, sessions, clock, native });
+  const manage = createSharingManageHttp({ db, access, sessions, clock, native, deliver });
   const machine = createMachineHandler({ access, reader, clock });
   return {
     async fetch(request, meta) {

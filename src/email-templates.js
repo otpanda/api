@@ -64,6 +64,14 @@ const RECOVERY={
   warning:'If this was not you, ignore this email.',
   text:['Your 7 day email recovery wait is over. Your code is:\n\n','\n\nEnter it in the OTPanda app where you started, then create a NEW passkey. Finishing removes every old passkey, device key, session and automation token from this account. Your codes, shares and linked Google account are kept. If this was not you, ignore this email.']},
 };
+export function shareInviteEmail(link){
+ if(typeof link!=='string'||!/^https:\/\/otpanda\.github\.io\/app\/#\/invite\/[A-Za-z0-9_-]{32,512}$/.test(link))throw new TypeError('Server invite link required');
+ return make({subject:'An OTPanda account was shared with you',title:'Account shared with you',eyebrow:'Sharing invite',codeLabel:'Invite link',preheader:'Open the link to accept the share. It works once and expires in 3 days.',
+  intro:['Someone shared OTPanda accounts with you. Open this single-use link to accept:'],code:link,
+  outro:['It works once and expires 3 days after it was sent.','New to OTPanda? The same link takes you through signup first.'],
+  warning:'If you were not expecting this, ignore this email. The link stops working after one use.',
+  text:'Someone shared OTPanda accounts with you. Open this single-use link to accept:\n\n'+link+'\n\nIt works once and expires 3 days after it was sent. New to OTPanda? The same link takes you through signup first. If you were not expecting this, ignore this email.'});
+}
 export function recoveryEmail(kind,code){
  const t=Object.hasOwn(RECOVERY,kind)?RECOVERY[kind]:undefined;if(!t)throw new TypeError('Server recovery proof required');need(code);
  return make({...t,code,text:t.text[0]+code+t.text[1]});
