@@ -7,6 +7,7 @@ import { PasskeySignupService } from '../src/passkey-signup.js';
 import { DeviceSessionService } from '../src/device-sessions.js';
 import { CodeCipher } from '../src/code-cipher.js';
 import { SourceEntryStore } from '../src/source-entries.js';
+import { MachineAccess } from '../src/machine-access.js';
 import { authenticator } from './passkey-fixture.js';
 
 // Joined two-account execution on one stack: real accounts, real sessions,
@@ -169,9 +170,13 @@ test('machine tokens stay scoped: one account and one code per source, delegatio
     // The delegated machine still cannot reach the owner's private entry.
     assert.equal((await f.call('/v1/machine/code?entry=' + e2 + '&source=all', { bearer: rMinted.token, machine: true })).status, 404);
 
-    // Narrowing the grant to nothing (deny covering every owned entry) voids
-    // the recipient's existing machine token at once.
-    assert.equal((await f.call('/v1/manage/sharing/grant/update', { bearer: owner.issued.access, body: { contactRef: ref, mode: 'deny', entryIds: [e1, e2], canDelegate: true } })).status, 200);
+    // New deny writes are retired at the boundary: refused, and nothing changes.
+    assert.equal((await f.call('/v1/manage/sharing/grant/update', { bearer: owner.issued.access, body: { contactRef: ref, mode: 'deny', entryIds: [e1, e2], canDelegate: true } })).status, 400);
+    assert.equal((await f.call('/v1/machine/code?entry=' + e1 + '&source=sms', { bearer: rMinted.token, machine: true })).status, 200, 'refused write changed nothing');
+    // A LEGACY deny grant (written before the retirement, planted store-side here) still
+    // narrows the grant to nothing and voids the recipient's existing machine token at once.
+    const store = new MachineAccess(f.db);
+    assert.ok(await store.updateGrantForContact({ ownerId: owner.account.ownerId, deviceId: owner.issued.deviceId, generation: 0, kind: 'web' }, ref, { mode: 'deny', entryIds: [e1, e2], canDelegate: true }, NOW));
     assert.equal((await f.call('/v1/machine/code?entry=' + e1 + '&source=sms', { bearer: rMinted.token, machine: true })).status, 404);
     // The recipient human read narrows the same way.
     const entries = await (await f.call('/v1/manage/entries', { bearer: recipient.issued.access })).json();
