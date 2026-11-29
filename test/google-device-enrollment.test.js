@@ -95,3 +95,23 @@ test('grant bound to a passkey-method android session still cannot begin enrollm
  f.db.sqlite.prepare('UPDATE account_security SET generation=1').run();assert.equal(await f.svc.status({user:pu,digest}),undefined);f.db.sqlite.prepare('UPDATE account_security SET generation=0').run();
  f.db.sqlite.prepare('UPDATE device_sessions SET expires_at=1 WHERE device_id=?').run(pk.deviceId);assert.equal(await f.svc.status({user:pu,digest}),undefined);
 });
+// Pins the ACTUAL existing receipt contract (audit, primary correction): the enroll receipt is a
+// commit-settlement record. Replay binds the challenge token id+secret, the device+grant-ID binding
+// digest, owner, purpose and TTL — NOT the grant secret and NOT the signature bytes — and the
+// service-level replay branch itself does not re-check session or key liveness (the HTTP boundary
+// authenticates the bearer before dispatch; a revoke DURING finish must not fail a committed finish).
+test('receipt audit pins: same grant ID with a different secret settles; different challenge secret does not; signature bytes are not part of the binding',async()=>{
+ const f=await fx(),b=await f.svc.begin({user:f.user,publicJwk:f.key.jwk,grant:f.grant}),sig=await sign(f.key,b.challenge),r=await f.svc.finish({user:f.user,grant:f.grant,token:b.token,signature:sig});assert.equal(r.status,'enrolled');
+ const sameId=t=>t.slice(0,18)+(t[18]==='A'?'B':'A')+t.slice(19); // keep the 12-char token id, flip the first secret char
+ const forgedGrant=sameId(f.grant);assert.notEqual(forgedGrant,f.grant);
+ assert.deepEqual(await f.svc.finish({user:f.user,grant:forgedGrant,token:b.token,signature:sig}),r,'PINNED: grant secret is not part of the receipt binding');
+ assert.equal(await f.svc.finish({user:f.user,grant:f.grant,token:sameId(b.token),signature:sig}),undefined,'challenge secret IS required');
+ assert.deepEqual(await f.svc.finish({user:f.user,grant:f.grant,token:b.token,signature:'A'.repeat(86)}),r,'PINNED: signature bytes are not re-verified on replay');
+});
+test('receipt audit pins: commit settlement is historical, not live key state — revoking the key afterwards still settles enrolled',async()=>{
+ const f=await fx(),b=await f.svc.begin({user:f.user,publicJwk:f.key.jwk,grant:f.grant}),sig=await sign(f.key,b.challenge),r=await f.svc.finish({user:f.user,grant:f.grant,token:b.token,signature:sig});assert.equal(r.status,'enrolled');
+ const digest=await hashText(JSON.stringify(f.key.jwk));
+ f.db.sqlite.prepare('UPDATE durable_device_keys SET revoked_at=1').run();
+ assert.deepEqual(await f.svc.status({user:f.user,digest}),{status:'revoked'},'live state reads revoked');
+ assert.deepEqual(await f.svc.finish({user:f.user,grant:f.grant,token:b.token,signature:sig}),r,'PINNED: replay reports the committed ceremony, not current key state');
+});
