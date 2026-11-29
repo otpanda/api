@@ -86,7 +86,6 @@ jobs:
           wait "$tailpid" || true
           tailpid=''
           node qualification/phone/check.mjs | tee qualification/phone/cpu-summary.json
-            qualification/phone/cpu-diagnostics.json
       - name: Confirm no scratch resources remain
         if: always()
         env:
