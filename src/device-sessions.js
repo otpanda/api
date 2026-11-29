@@ -110,6 +110,19 @@ export class DeviceSessionService {
     if(results[0]/*exact-count-ok*/.meta.changes!==1)return {status:'retry'};
     return {status:'rotated',deviceId:row.device_id,refresh:next.token,access:access.token,accessExpiresAt:now+ACCESS,refreshExpiresAt:now+IDLE};
   }
+  // Own-session logout for a phone-delegated web session (no cookie, no browser binding). The device comes from the
+  // verified bearer, never from the request. Atomic: revoke the device and its seed-sync key together. Every other
+  // writer (authenticate, rotate, renew, resume, exchange) re-checks revoked_at inside its own write.
+  async logoutDelegated(token){
+    const auth=await this.authenticate(token);if(!auth||auth.clientKind!=='web')return false;
+    const now=this.now();
+    const results=await this.db.batch([
+      this.db.prepare("UPDATE device_sessions SET revoked_at=?1 WHERE device_id=?2 AND owner_id=?3 AND client_kind='web' AND delegation_id IS NOT NULL AND revoked_at IS NULL").bind(now,auth.deviceId,auth.ownerId),
+      this.db.prepare("UPDATE seed_sync_keys SET revoked_at=?1,revoked_reason='remote' WHERE last_device_id=?2 AND owner_id=?3 AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?2 AND owner_id=?3 AND revoked_at=?1 AND delegation_id IS NOT NULL)").bind(now,auth.deviceId,auth.ownerId),
+    ]);
+    // One device row by primary key; the revoke trigger's outbox write can inflate the change count, so test >=1 (as revoke() does).
+    return results[0].meta.changes>=1;
+  }
   async logoutBrowser(refresh,browserBindingDigest=null) {
     if(browserBindingDigest!==null&&!/^[a-f0-9]{64}$/.test(browserBindingDigest))throw new TypeError('Invalid browser binding');
     const t=await tokenDigest(refresh),now=this.now();

@@ -70,11 +70,20 @@ export class AccessRenewal{
   const W_=windowMs(accessMs);
   if(typeof lineageId!=='string'||!ID.test(lineageId)||typeof handleId!=='string'||!ID.test(handleId)||typeof signature!=='string'||!SIG.test(signature)||!Number.isSafeInteger(expiresAt))return {status:'denied'};
   const now=this.now();if(expiresAt<now||expiresAt>now+RENEW_SKEW_MS)return {status:'denied'};
-  const row=await this.db.prepare(`SELECT l.device_id,l.public_key FROM access_lineages l JOIN device_sessions d ON d.device_id=l.device_id ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE l.lineage_id=?1 AND l.head_handle_id=?2 AND ${ACTIVE}`).bind(lineageId,handleId,now).first();
+  // The lookup is by lineage under the full active guard (revocation, generation, expiry, approving credential
+  // for a phone-delegated session). The head comparison happens only AFTER the key signature over the PROVIDED
+  // handle verifies, so an unsigned or wrongly signed request learns nothing about the lineage.
+  const row=await this.db.prepare(`SELECT l.device_id,l.public_key,l.head_handle_id,d.delegation_id FROM access_lineages l JOIN device_sessions d ON d.device_id=l.device_id ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE l.lineage_id=?1 AND ${ACTIVE.replaceAll('?3','?2')}`).bind(lineageId,now).first();
   if(!row)return {status:'denied'};
   const key=await importRenewalKey(row.public_key);if(!key)return {status:'denied'};
   let ok=false;try{ok=await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,base64urlDecode(signature,64),resumeMessage({lineageId,handleId,expiresAt}));}catch{}
   if(!ok)return {status:'denied'};
+  if(row.head_handle_id!==handleId){
+   // Stale-head catch-up, phone-delegated sessions only: the valid signature proves the lineage key. Answer with the
+   // current head id (a public identifier, never a credential). Mints nothing, moves nothing, extends nothing.
+   if(row.delegation_id!==null&&typeof row.head_handle_id==='string'&&ID.test(row.head_handle_id))return {status:'stale-head',handleId:row.head_handle_id};
+   return {status:'denied'};
+  }
   const next=generateAccessToken(),nextHash=digestToHex(await digestSecret(next.secret)),at=this.now();
   const guard=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?4 AND ${ACTIVE.replaceAll('?3','?5')})`;
   const cap=`(SELECT count(*) FROM device_access_handles WHERE device_id=?4 AND expires_at>?5)<${MAX_ACCESS}`;

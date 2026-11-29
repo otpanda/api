@@ -204,7 +204,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
    else if(url.pathname==='/v1/manage/account')handler=overview;
    else if(url.pathname==='/v1/manage/google/link/ticket')handler=googleLink;
    else if(loginPaths.has(url.pathname))handler=loginHttp;
-   else if(['/auth/restore','/auth/exchange','/auth/renew'].includes(url.pathname))handler=sessionHttp;
+   else if(['/auth/restore','/auth/exchange','/auth/renew','/auth/phone-session/logout'].includes(url.pathname))handler=sessionHttp;
    else if(url.pathname==='/auth/device/logout')handler=logoutHttp;
    else if(readPaths.has(url.pathname))handler=reads;
    else if(assignmentPaths.has(url.pathname))handler=assignment;

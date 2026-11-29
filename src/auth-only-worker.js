@@ -25,7 +25,7 @@ const paths=new Set([...['begin','scan','challenge','decide','status','answer','
  '/auth/login/start','/auth/login/verify','/auth/login/complete',
  ...['begin','finish','status'].map(p=>'/v1/manage/rule-intent/'+p),'/v1/manage/rules/capabilities','/v1/manage/entry/rules','/v1/manage/entry/rule','/v1/manage/entry/rule/delete','/v1/manage/entry/sources','/v1/manage/unassigned-context',
  ...['begin','finish','status'].map(p=>'/v1/manage/assignment/'+p),...['rename','account','delete','remove'].map(p=>'/v1/manage/entry/'+p),
- '/v1/manage/workspace/bootstrap','/v1/manage/workspace/metadata','/auth/restore','/auth/exchange','/auth/renew','/auth/device/logout','/v1/manage/entries','/v1/manage/active-codes','/v1/manage/unassigned','/v1/manage/sources','/v1/manage/session','/v1/manage/account','/v1/manage/organization','/v1/manage/organization-copy','/v1/manage/passkey/rename','/v1/manage/session/describe','/v1/manage/first-passkey/begin','/v1/manage/first-passkey/finish',
+ '/v1/manage/workspace/bootstrap','/v1/manage/workspace/metadata','/auth/restore','/auth/exchange','/auth/renew','/auth/phone-session/logout','/auth/device/logout','/v1/manage/entries','/v1/manage/active-codes','/v1/manage/unassigned','/v1/manage/sources','/v1/manage/session','/v1/manage/account','/v1/manage/organization','/v1/manage/organization-copy','/v1/manage/passkey/rename','/v1/manage/session/describe','/v1/manage/first-passkey/begin','/v1/manage/first-passkey/finish',
 ]);
 // Dev-mailbox Gmail source. Mounted only while GMAIL_DEV_COLLECTION has its one exact value; otherwise these paths stay 404 as before.
 const gmailPaths=new Set(['/v1/manage/gmail-source','/v1/manage/gmail-source/begin','/v1/manage/gmail-source/status','/sources/gmail/oauth/callback','/sources/gmail/push']);

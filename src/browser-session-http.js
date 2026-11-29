@@ -3,6 +3,7 @@ import {silentPost,appFailure} from './silent-bridge.js';
 import {cookie,readCookie,json,securityHeaders,takeRateLimit} from './sessions.js';
 import {generateAccessToken} from './tokens.js';
 import {bearerToken} from './http.js';
+export const PHONE_LOGOUT_PATH='/auth/phone-session/logout';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',REDIRECT=APP+'/app/';
 export const REFRESH_COOKIE='__Host-otpanda_device';
 const CSRF='__Host-otpanda_restore';
@@ -23,21 +24,28 @@ export function createBrowserSessionHttp({sessions,exchanges,renewals,db,clock=D
  return {async fetch(request,{clientAddress}={}){
   const url=new URL(request.url);
   if(url.origin!==API)return json({error:'not_found'},404);
-  const renew=url.pathname==='/auth/renew';
-  if(!['/auth/restore','/auth/exchange',...(renewals?['/auth/renew']:[])].includes(url.pathname))return json({error:'not_found'},404);
-  const exchange=url.pathname==='/auth/exchange'||renew;
+  const renew=url.pathname==='/auth/renew',logout=url.pathname===PHONE_LOGOUT_PATH;
+  if(!['/auth/restore','/auth/exchange',PHONE_LOGOUT_PATH,...(renewals?['/auth/renew']:[])].includes(url.pathname))return json({error:'not_found'},404);
+  const exchange=url.pathname==='/auth/exchange'||renew||logout;
   const origin=request.headers.get('origin');
   if(exchange&&origin!==APP)return json({error:'forbidden'},403);
   if(exchange&&request.method==='OPTIONS'){
    const headers=request.headers.get('access-control-request-headers')?.toLowerCase().split(',').map(v=>v.trim())??[];
-   if(request.headers.get('access-control-request-method')!=='POST'||headers.some(h=>!(h==='content-type'||(renew&&h==='authorization'))))return json({error:'forbidden'},403);
-   return new Response(null,{status:204,headers:{...securityHeaders,...cors,'Access-Control-Allow-Methods':'POST','Access-Control-Allow-Headers':renew?'Authorization, Content-Type':'Content-Type'}});
+   if(request.headers.get('access-control-request-method')!=='POST'||headers.some(h=>!(h==='content-type'||((renew||logout)&&h==='authorization'))))return json({error:'forbidden'},403);
+   return new Response(null,{status:204,headers:{...securityHeaders,...cors,'Access-Control-Allow-Methods':'POST','Access-Control-Allow-Headers':renew||logout?'Authorization, Content-Type':'Content-Type'}});
   }
   if((exchange&&request.method!=='POST')||(!exchange&&!['GET','POST'].includes(request.method)))return json({error:'method_not_allowed'},405);
   // Address is supplied by trusted runtime metadata, never forwarded headers.
   if(typeof clientAddress!=='string'||!clientAddress||clientAddress.length>128)return json({error:'unavailable'},503);
   const limit=await takeRateLimit(db,'browser-session:'+url.pathname+':'+clientAddress,{now:clock(),limit:30});
   if(!limit.allowed)return json({error:'rate_limited'},429,{'Retry-After':String(limit.retryAfter),...(exchange?cors:{})});
+  if(logout){
+   // Phone-delegated web session self-logout: bearer only, empty body, no query. The device is the bearer's own.
+   if(url.search||request.headers.has('content-length')&&request.headers.get('content-length')!=='0'||request.headers.get('content-type')!==null)return json({error:'invalid_request'},400,cors);
+   const token=bearerToken(request.headers.get('authorization'));if(!token)return json({error:'invalid_grant'},401,cors);
+   if(await boundedText(request,16)!=='')return json({error:'invalid_request'},400,cors);
+   return (await sessions.logoutDelegated(token))?new Response(null,{status:204,headers:{...securityHeaders,...cors,'Cache-Control':'no-store'}}):json({error:'invalid_grant'},401,cors);
+  }
   if(exchange){
    if(url.search||request.headers.get('content-type')!=='application/json'||Number(request.headers.get('content-length')??0)>4096)return json({error:'invalid_request'},400,cors);
    const text=await boundedText(request,4096);if(text===undefined)return json({error:'invalid_request'},400,cors);
@@ -60,6 +68,7 @@ export function createBrowserSessionHttp({sessions,exchanges,renewals,db,clock=D
     if(!(await takeRateLimit(db,'renew:lineage:'+data.lineage_id,{now:clock(),limit:20})).allowed)return json({error:'rate_limited'},429,cors);
     const r=resume?await renewals.resume({lineageId:data.lineage_id,handleId:data.handle_id,signature:data.signature,expiresAt:data.expires_at,accessMs}):await renewals.renew({token,lineageId:data.lineage_id,signature:data.signature,expiresAt:data.expires_at,accessMs});
     if(r.status==='renewed')return json({access:r.access,accessExpiresAt:r.accessExpiresAt,renewal:r.renewal},200,cors);
+    if(r.status==='stale-head')return json({error:'renewed_elsewhere',handleId:r.handleId},409,cors);
     return r.status==='renewed-elsewhere'?json({error:'renewed'},409,cors):json({error:'invalid_grant'},401,cors);
    }
    const keys=data&&!Array.isArray(data)?Object.keys(data).sort().join(','):'';
