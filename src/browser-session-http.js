@@ -7,18 +7,30 @@ export const PHONE_LOGOUT_PATH='/auth/phone-session/logout';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',REDIRECT=APP+'/app/';
 export const REFRESH_COOKIE='__Host-otpanda_device';
 const CSRF='__Host-otpanda_restore';
+// One CSRF cookie per restore attempt (named by the attempt's own opaque state), so
+// two tabs restoring at once cannot overwrite each other's cookie. The value must
+// still equal the form's csrf field; nothing about the check is relaxed.
+const csrfCookie=state=>CSRF+'_'+state;
+const MAX_RESTORE_ATTEMPTS=8;
+const attemptNames=request=>new Set((request.headers.get('cookie')??'').split(';').map(v=>v.trim().split('=')[0]).filter(n=>n.startsWith(CSRF+'_')));
 const OPAQUE=/^[A-Za-z0-9_-]{43}$/;
 const STATE=/^[A-Za-z0-9_-]{32,128}$/;
 const cors={'Access-Control-Allow-Origin':APP,'Vary':'Origin'};
 function parameters(data){
- if([...data.keys()].some(k=>!['challenge','state','redirect_uri','csrf'].includes(k)))return;
+ if([...data.keys()].some(k=>!['challenge','state','redirect_uri','csrf','restore_v'].includes(k)))return;
  if(['challenge','state','redirect_uri'].some(k=>data.getAll(k).length!==1))return;
+ if(data.has('restore_v')&&(data.getAll('restore_v').length!==1||data.get('restore_v')!=='1'))return;
  const challenge=data.get('challenge'),state=data.get('state'),redirectUri=data.get('redirect_uri');
  if(!OPAQUE.test(challenge)||!STATE.test(state)||redirectUri!==REDIRECT)return;
- return {challenge,state,redirectUri};
+ return {challenge,state,redirectUri,modern:data.get('restore_v')==='1'};
 }
 async function boundedText(request,max){const reader=request.body?.getReader();if(!reader)return '';const chunks=[];let size=0;try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();return undefined;}chunks.push(value);}return new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(chunks.flatMap(c=>Array.from(c))));}catch{return undefined;}finally{reader.releaseLock();}}
-function html(body,status=200,extra={}){return json({error:'restart'},status);}
+// Error UI belongs to the app origin. This fixed static page loads no old auth
+// script, so a legacy failure cannot clear the shared session hint or retry-loop.
+function restoreFailure(){return new Response(null,{status:303,headers:{...securityHeaders,Location:REDIRECT+'restore-interrupted.html'}});}
+// A duplicate attempt cookie must never fall through to a legacy cookie.
+function interrupted(p){return p.modern?appFailure(p.state,'restart'):restoreFailure();}
+function restoreCsrf(request,state){const name=csrfCookie(state),present=(request.headers.get('cookie')??'').split(';').some(v=>v.trim().split('=')[0]===name);return readCookie(request,present?name:CSRF);}
 export function createBrowserSessionHttp({sessions,exchanges,renewals,db,clock=Date.now}={}){
  if(!sessions||!exchanges||!db)throw new TypeError('Session dependencies required');
  return {async fetch(request,{clientAddress}={}){
@@ -77,20 +89,27 @@ export function createBrowserSessionHttp({sessions,exchanges,renewals,db,clock=D
    return result?json(result,200,cors):json({error:'invalid_grant'},401,cors);
   }
   if(request.method==='GET'){
-   const p=parameters(url.searchParams);if(!p||url.searchParams.has('csrf'))return html('<h1>Invalid restoration request</h1>',400);
+   const p=parameters(url.searchParams);if(!p||url.searchParams.has('csrf'))return restoreFailure();
+   // Bound abandoned cookies without deleting another tab's in-flight attempt.
+   const names=attemptNames(request);if(!names.has(csrfCookie(p.state))&&names.size>=MAX_RESTORE_ATTEMPTS)return interrupted(p);
    const csrf=generateAccessToken().token;
    // All interpolated query values have narrow alphabets or a fixed constant.
-   return silentPost('/auth/restore',{challenge:p.challenge,state:p.state,redirect_uri:REDIRECT,csrf},{'Set-Cookie':cookie(CSRF,csrf,300)});
+   return silentPost('/auth/restore',{challenge:p.challenge,state:p.state,redirect_uri:REDIRECT,csrf,...(p.modern?{restore_v:'1'}:{})},{'Set-Cookie':cookie(csrfCookie(p.state),csrf,300)});
   }
-  if(origin!==API||url.search||request.headers.get('content-type')!=='application/x-www-form-urlencoded')return html('<h1>Request not allowed</h1>',403);
-  const text=await boundedText(request,2048);if(text===undefined)return html('<h1>Invalid request</h1>',400);
-  const data=new URLSearchParams(text),p=parameters(data),csrf=readCookie(request,CSRF);
-  if(!p||data.getAll('csrf').length!==1||!csrf||csrf.length>200||data.get('csrf')!==csrf)return html('<h1>Request expired. Start again.</h1>',403);
+  if(origin!==API||url.search||request.headers.get('content-type')!=='application/x-www-form-urlencoded')return restoreFailure();
+  const text=await boundedText(request,2048);if(text===undefined)return restoreFailure();
+  const data=new URLSearchParams(text),p=parameters(data),csrf=p?restoreCsrf(request,p.state):undefined;
+  if(!p)return restoreFailure();
+  // Fixed app destination only. The app must independently bind state before retrying.
+  // No refresh rotation, deletion, or grant minting occurs on this branch.
+  if(data.getAll('csrf').length!==1||!csrf||csrf.length>200||data.get('csrf')!==csrf)return interrupted(p);
   const refresh=readCookie(request,REFRESH_COOKIE),result=await sessions.rotate(refresh,{clientKind:'web'});
-  if(result.status==='retry')return appFailure(p.state,'retry');
-  if(result.status!=='rotated')return appFailure(p.state,'sign-in',{'Set-Cookie':cookie(REFRESH_COOKIE,'',0)});
+  // These forms completed verification, even when refresh was unavailable. Retire
+  // only their attempt cookie so retries cannot accumulate abandoned slots.
+  if(result.status==='retry')return appFailure(p.state,'retry',{'Set-Cookie':cookie(csrfCookie(p.state),'',0)});
+  if(result.status!=='rotated'){const r=appFailure(p.state,'sign-in',{'Set-Cookie':cookie(REFRESH_COOKIE,'',0)});r.headers.append('Set-Cookie',cookie(csrfCookie(p.state),'',0));return r;}
   const headers=new Headers({...securityHeaders,'Set-Cookie':cookie(REFRESH_COOKIE,result.refresh,Math.max(0,Math.floor((result.refreshExpiresAt-clock())/1000)))});
-  headers.append('Set-Cookie',cookie(CSRF,'',0));
+  headers.append('Set-Cookie',cookie(csrfCookie(p.state),'',0));
   const grant=await exchanges.mint({deviceId:result.deviceId,challenge:p.challenge,redirectUri:REDIRECT});
   if(!grant){headers.set('Location',REDIRECT+'#'+new URLSearchParams({auth:'restart',state:p.state}));return new Response(null,{status:303,headers});}
   const target=new URL(REDIRECT);target.hash=new URLSearchParams({code:grant.code,state:p.state}).toString();

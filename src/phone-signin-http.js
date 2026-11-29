@@ -23,11 +23,13 @@ const BEGIN_PER_ADDRESS=8;
 const WAIT_TICKET=/^ps1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})$/;
 const WAIT_SUBPROTOCOL='otpanda.v1';
 const SHAPE={
- begin:['challenge','request_key_jwk'],
+ begin:[['challenge','request_key_jwk'],['challenge','instant','request_key_jwk']],
+ time:[],
  presentation:['request_id'],
  status:['at','request_id','signature'],
  answer:['at','request_id','signature'],
  scan:['rendezvous','request_id'],
+ 'scan-approve':['rendezvous','request_id'],
  pending:[],
  'wait-ticket':['at','request_id','signature'],
  challenge:[['request_id'],['key_id','request_id']],
@@ -81,21 +83,35 @@ export function createPhoneSigninHttp({service,db,origin,resolveUser,connect=nul
   }
   if(request.method!=='POST'||!SHAPE[path]||url.search)return json({error:'not_found'},404,cors);
   if(typeof clientAddress!=='string'||!clientAddress||clientAddress.length>128)return json({error:'unavailable'},503);
-  const limit=await takeRateLimit(db,'phone-signin:'+path+':'+clientAddress,{now:clock(),limit:30});
+  const limit=await takeRateLimit(db,'phone-signin:'+path+':'+clientAddress,{now:clock(),limit:path==='time'?120:30});
   if(!limit.allowed)return json({error:'rate_limited'},429,{'Retry-After':String(limit.retryAfter),...cors});
+  if(path==='time'){
+   if(Number(request.headers.get('content-length')??0)>8192)return json({error:'invalid_request'},400,cors);
+   // Content-free clock read for a skewed requester. Own limiter bucket (per path), body never read, so a client
+   // that omits the body and Content-Type (the native adapter does for empty bodies) works. The signature window is unchanged.
+   return json({serverNow:service.now()},200,{...cors,'Cache-Control':'no-store'});
+  }
   const data=await body(request,SHAPE[path]);
   if(data===undefined)return json({error:'invalid_request'},400,cors);
   if(path==='begin'){
    // Fixed-window begin allowance per ingress address over the request lifetime (existing hashed rate_buckets, no new retention).
    const pend=await takeRateLimit(db,'phone-signin:begin-pending:'+clientAddress,{now:clock(),limit:BEGIN_PER_ADDRESS,windowMs:REQUEST_TTL});
    if(!pend.allowed)return json({error:'rate_limited'},429,{'Retry-After':String(pend.retryAfter),...cors});
-   const r=await service.begin({requestKeyJwk:data.request_key_jwk,challenge:data.challenge});
+   if('instant' in data&&data.instant!==true)return json({error:'invalid_request'},400,cors);
+   const r=await service.begin({requestKeyJwk:data.request_key_jwk,challenge:data.challenge,instant:data.instant===true});
    return r?json(r,200,cors):json({error:'invalid_request'},400,cors);
   }
-  if(path==='scan'||path==='decide'||path==='challenge'||path==='pending'||path==='presentation'){
+  if(path==='scan'||path==='scan-approve'||path==='decide'||path==='challenge'||path==='pending'||path==='presentation'){
    const user=await resolveUser(bearerToken(request.headers.get('authorization')));
    if(!user)return json({error:'invalid_grant'},401,cors);
-   const r=path==='presentation'?await service.presentation({user,requestId:data.request_id}):path==='scan'
+   // Mixed-version guard: a request is either an instant (QR approves at once) or a legacy number request. An approver
+   // app of the other generation gets an explicit update-required answer instead of a ticket that can never finish.
+   if(path==='scan'||path==='scan-approve'||path==='decide'){
+    const mode=await service.requestMode({requestId:data.request_id});
+    if(mode!==undefined&&(path==='scan-approve')!==mode)return json({error:'update_required'},426,{...cors,'Cache-Control':'no-store'});
+   }
+   const r=path==='presentation'?await service.presentation({user,requestId:data.request_id}):path==='scan-approve'
+    ?await service.scanApprove({user,requestId:data.request_id,rendezvous:data.rendezvous}):path==='scan'
     ?await service.scan({user,requestId:data.request_id,rendezvous:data.rendezvous})
     :path==='decide'
     ?await service.decide({user,requestId:data.request_id,number:data.number??undefined,proof:data.proof??undefined,deny:data.deny===true})
@@ -114,7 +130,7 @@ export function createPhoneSigninHttp({service,db,origin,resolveUser,connect=nul
   }
   if(path==='claim'){
    const r=await service.claim({requestId:data.request_id,verifier:data.verifier,claimNonce:data.claim_nonce,at:data.at,signature:data.signature,kind:data.kind});
-   return r?json(r,200,cors):json({error:'invalid_grant'},401,cors);
+   return r?json({...r,serverNow:service.now()},200,cors):json({error:'invalid_grant'},401,cors);
   }
   return json({error:'not_found'},404,cors);
  }};

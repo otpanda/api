@@ -1,0 +1,23 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {database} from './sqlite-helper.js';
+test('0080 rebuilds phone_signin_delegations preserving rows, children, FK integrity and widening the kind CHECK',()=>{
+ const db=database(':memory:',{skip:['0080_phone_signin_scan_approval.sql']}),s=db.sqlite,T=1800000000000;
+ s.prepare('INSERT INTO accounts(owner_id,created_at) VALUES(?,?)').run('o',T);
+ s.prepare('INSERT INTO account_security(owner_id) VALUES(?)').run('o');
+ s.prepare("INSERT INTO passkey_credentials(credential_id,owner_id,public_key,counter,transports,device_type,backed_up,created_at) VALUES('c','o',x'01',0,'[]','singleDevice',0,?)").run(T);
+ s.prepare("INSERT INTO phone_signin_requests(request_id,request_key_jwk,pkce_challenge,status,created_at,expires_at) VALUES('r1','{}',?, 'approved',?,?)").run('p'.repeat(43),T,T+600000);
+ s.prepare("INSERT INTO phone_signin_delegations(delegation_id,request_id,owner_id,generation,approving_kind,approving_credential_id,created_at,exchange_redeemed_at) VALUES('d1','r1','o',0,'passkey','c',?,?)").run(T,T+5);
+ s.prepare("INSERT INTO device_sessions(device_id,owner_id,delegation_id,generation,client_kind,created_at,last_used_at,expires_at) VALUES('dev','o','d1',0,'web',?,?,?)").run(T,T,T+1000);
+ s.prepare("INSERT INTO phone_exchange_outcomes VALUES('e1','d1','dev',?,?,'u','k','h','sealed',?,?)").run('a'.repeat(64),'c'.repeat(43),T,T+1000);
+ db.migrate('0080_phone_signin_scan_approval.sql');
+ assert.deepEqual({...s.prepare('SELECT delegation_id,request_id,approving_kind,approving_credential_id,exchange_redeemed_at,approving_identity_id FROM phone_signin_delegations').get()},{delegation_id:'d1',request_id:'r1',approving_kind:'passkey',approving_credential_id:'c',exchange_redeemed_at:T+5,approving_identity_id:null});
+ assert.equal(s.prepare('SELECT delegation_id FROM device_sessions').get().delegation_id,'d1');
+ assert.equal(s.prepare('SELECT sealed_outcome FROM phone_exchange_outcomes').get().sealed_outcome,'sealed','cascade child restored');
+ assert.deepEqual(s.prepare('PRAGMA foreign_key_check').all(),[]);
+ s.prepare("INSERT INTO phone_signin_requests(request_id,request_key_jwk,pkce_challenge,status,created_at,expires_at) VALUES('r2','{}',?, 'approved',?,?)").run('q'.repeat(43),T,T+600000);
+ s.prepare("INSERT INTO phone_signin_delegations(delegation_id,request_id,owner_id,generation,approving_kind,approving_identity_id,created_at) VALUES('d2','r2','o',0,'provider','i1',?)").run(T);
+ assert.throws(()=>s.prepare("INSERT INTO phone_signin_delegations(delegation_id,request_id,owner_id,generation,approving_kind,created_at) VALUES('d3','r2x','o',0,'provider',?)").run(T),'provider needs an identity');
+ assert.throws(()=>s.prepare("INSERT INTO phone_signin_delegations(delegation_id,request_id,owner_id,generation,approving_kind,created_at) VALUES('d4','r4','o',0,'bogus',?)").run(T));
+ assert.ok(s.prepare("SELECT 1 FROM sqlite_master WHERE name='phone_signin_delegations_owner'").get());
+ assert.ok(s.prepare("SELECT 1 FROM sqlite_master WHERE name='phone_exchange_outcomes_expiry'").get());
+});

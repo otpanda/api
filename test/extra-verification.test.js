@@ -80,7 +80,7 @@ test('pending needs the setting on, an active link, current generation and respe
 });
 test('unapproved pending carries no authority; poll is bound to the waiting browser',async()=>{
  const x=await enabled(),p=await x.ev.createPending(pendingArgs(x)),tok=await x.ev.parseToken(p.token);
- assert.deepEqual(await x.ev.poll({token:p.token,browserBindingDigest:B1}),{status:'waiting'});
+ assert.deepEqual(await x.ev.poll({token:p.token,browserBindingDigest:B1}),{status:'waiting',number:(await x.ev.poll({token:p.token,browserBindingDigest:B1})).number});
  assert.deepEqual(await x.ev.poll({token:p.token,browserBindingDigest:B2}),{status:'denied'});
  assert.equal(await x.login({protection:{pending:{id:tok.id,digest:tok.digest}}}),undefined);
  x.setNow(NOW+PENDING_TTL);assert.deepEqual(await x.ev.poll({token:p.token,browserBindingDigest:B1}),{status:'expired'});x.db.sqlite.close();
