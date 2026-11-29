@@ -161,3 +161,15 @@ test('actual production entry mounts only exact native local-lock paths with bea
  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM auth_challenges').get().n,0);
  }finally{db.sqlite.close();}
 });
+
+test('phone-signin /time is allowlisted at the real worker entry: POST works with no body and no Content-Type, GET is 405 and unknown paths stay 404',async()=>{
+ const db=database(),worker=createAuthOnlyWorker({clock:()=>1800000000000}),env=config(db),ctx={waitUntil(){}};
+ for(const headers of [{},{Origin:APP}]){
+  const r=await worker.fetch(request('/auth/phone-signin/time',{method:'POST',headers}),env,ctx);
+  assert.equal(r.status,200,JSON.stringify(headers));
+  const j=await r.json();assert.deepEqual(Object.keys(j),['serverNow']);assert.ok(Number.isSafeInteger(j.serverNow));
+  assert.equal(r.headers.get('cache-control'),'no-store');
+ }
+assert.equal((await worker.fetch(request('/auth/phone-signin/time'),env,ctx)).status,405,'GET refused like every other POST-only phone route');
+ for(const [m,p] of [['POST','/auth/phone-signin/clock'],['POST','/auth/phone-signin/time/']])assert.equal((await worker.fetch(request(p,{method:m}),env,ctx)).status,404,m+p);
+});

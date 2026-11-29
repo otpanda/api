@@ -24,6 +24,7 @@ const WAIT_TICKET=/^ps1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})$/;
 const WAIT_SUBPROTOCOL='otpanda.v1';
 const SHAPE={
  begin:['challenge','request_key_jwk'],
+ time:[],
  presentation:['request_id'],
  status:['at','request_id','signature'],
  answer:['at','request_id','signature'],
@@ -81,8 +82,14 @@ export function createPhoneSigninHttp({service,db,origin,resolveUser,connect=nul
   }
   if(request.method!=='POST'||!SHAPE[path]||url.search)return json({error:'not_found'},404,cors);
   if(typeof clientAddress!=='string'||!clientAddress||clientAddress.length>128)return json({error:'unavailable'},503);
-  const limit=await takeRateLimit(db,'phone-signin:'+path+':'+clientAddress,{now:clock(),limit:30});
+  const limit=await takeRateLimit(db,'phone-signin:'+path+':'+clientAddress,{now:clock(),limit:path==='time'?120:30});
   if(!limit.allowed)return json({error:'rate_limited'},429,{'Retry-After':String(limit.retryAfter),...cors});
+  if(path==='time'){
+   if(Number(request.headers.get('content-length')??0)>8192)return json({error:'invalid_request'},400,cors);
+   // Content-free clock read for a skewed requester. Own limiter bucket (per path), body never read, so a client
+   // that omits the body and Content-Type (the native adapter does for empty bodies) works. The signature window is unchanged.
+   return json({serverNow:service.now()},200,{...cors,'Cache-Control':'no-store'});
+  }
   const data=await body(request,SHAPE[path]);
   if(data===undefined)return json({error:'invalid_request'},400,cors);
   if(path==='begin'){
@@ -114,7 +121,7 @@ export function createPhoneSigninHttp({service,db,origin,resolveUser,connect=nul
   }
   if(path==='claim'){
    const r=await service.claim({requestId:data.request_id,verifier:data.verifier,claimNonce:data.claim_nonce,at:data.at,signature:data.signature,kind:data.kind});
-   return r?json(r,200,cors):json({error:'invalid_grant'},401,cors);
+   return r?json({...r,serverNow:service.now()},200,cors):json({error:'invalid_grant'},401,cors);
   }
   return json({error:'not_found'},404,cors);
  }};

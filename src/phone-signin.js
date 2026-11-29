@@ -64,7 +64,7 @@ export class PhoneSigninService{
   if(typeof challenge!=='string'||!CH.test(challenge))return undefined;
   const now=this.now(),requestId=generateAccessToken().tokenId,rendezvous=generateAccessToken();
   const r=await this.db.prepare(`INSERT INTO phone_signin_requests(request_id,request_key_jwk,pkce_challenge,rendezvous_digest,status,created_at,expires_at) SELECT ?1,?2,?3,?4,'pending',?5,?6 WHERE (SELECT count(*) FROM phone_signin_requests WHERE status='pending' AND bound_owner_id IS NULL AND expires_at>?5)<${MAX_UNBOUND}`).bind(requestId,JSON.stringify(requestKeyJwk),challenge,digestToHex(await digestSecret(rendezvous.secret)),now,now+REQUEST_TTL).run();
-  return r.meta.changes===1?{requestId,rendezvous:rendezvous.token,expiresAt:now+REQUEST_TTL}:undefined;
+  return r.meta.changes===1?{requestId,rendezvous:rendezvous.token,expiresAt:now+REQUEST_TTL,serverNow:now}:undefined;
  }
  // Read-only ticket state for the requester: request-key possession required,
  // no number and no grant material on this route, ever.
