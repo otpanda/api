@@ -25,7 +25,9 @@ function parameters(data){
  return {challenge,state,redirectUri,modern:data.get('restore_v')==='1'};
 }
 async function boundedText(request,max){const reader=request.body?.getReader();if(!reader)return '';const chunks=[];let size=0;try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();return undefined;}chunks.push(value);}return new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(chunks.flatMap(c=>Array.from(c))));}catch{return undefined;}finally{reader.releaseLock();}}
-function html(body,status=200,extra={}){return new Response('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>OTPanda</title></head><body><main>'+body+'<p>Your saved session has not been changed.</p><p><a href="'+REDIRECT+'">Return to OTPanda</a></p></main></body></html>',{status,headers:{...securityHeaders,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'",...extra}});}
+// Error UI belongs to the app origin. This fixed static page loads no old auth
+// script, so a legacy failure cannot clear the shared session hint or retry-loop.
+function html(){return new Response(null,{status:303,headers:{...securityHeaders,Location:REDIRECT+'restore-interrupted.html'}});}
 // A duplicate attempt cookie must never fall through to a legacy cookie.
 function interrupted(p){return p.modern?appFailure(p.state,'restart'):html('<h1>Sign-in was interrupted</h1><p>Return to OTPanda to try again.</p>',403);}
 function restoreCsrf(request,state){const name=csrfCookie(state),present=(request.headers.get('cookie')??'').split(';').some(v=>v.trim().split('=')[0]===name);return readCookie(request,present?name:CSRF);}
