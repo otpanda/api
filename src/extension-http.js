@@ -48,7 +48,7 @@ export function createExtensionHttp({sessions,extension,db,redirects,extensionOr
   if(p==='/auth/extension/exchange'){
    const d=await body(request,['code,redirect,renewal_key,verifier']);if(!d||typeof d.redirect!=='string'||!Object.hasOwn(redirects,d.redirect)||typeof d.renewal_key!=='string'||d.renewal_key.length>512||!await importRenewalKey(d.renewal_key))return fail(400,'invalid_request');
    const r=await extension.exchange({code:d.code,verifier:d.verifier,redirectUri:redirects[d.redirect],renewalKey:d.renewal_key});
-   return r?json({device_id:r.deviceId,access:r.access,access_expires_at:r.accessExpiresAt},200,nostore):fail(401,'invalid_grant');
+   return r?(r.outcome==='existing'?json({device_id:r.deviceId,outcome:'existing',grant_state:r.grantState,...(r.enrollGrant?{enroll_grant:r.enrollGrant,enroll_grant_expires_at:r.enrollGrantExpiresAt}:{})},200,nostore):json({device_id:r.deviceId,access:r.access,access_expires_at:r.accessExpiresAt,grant_state:r.grantState,...(r.enrollGrant?{enroll_grant:r.enrollGrant,enroll_grant_expires_at:r.enrollGrantExpiresAt}:{})},200,nostore)):fail(401,'invalid_grant');
   }
   if(p==='/auth/extension/challenge'){
    const d=await body(request,['device_id,purpose']);if(!d||typeof d.device_id!=='string'||d.device_id.length>64)return fail(400,'invalid_request');

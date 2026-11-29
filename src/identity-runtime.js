@@ -12,7 +12,8 @@ import {createTotpReadHttp} from './totp-read-http.js';
 import {createNativeHttp,androidOriginsFromFingerprints} from './native-http.js';
 import {PasskeyVerifier} from './passkey-verifier.js';
 import {createExtensionHttp} from './extension-http.js';
-import {NativeSessionService,extensionProfile} from './native-sessions.js';
+import {createDesktopHttp} from './desktop-http.js';
+import {NativeSessionService,extensionProfile,DESKTOP_PROFILE} from './native-sessions.js';
 import {NativeGoogle} from './native-google.js';
 import {createTotpManagementHttp} from './totp-management-http.js';
 import {createTotpBatchImportHttp} from './totp-batch-import-http.js';
@@ -93,10 +94,13 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
  const access={activeRecent:async(...args)=>(await encrypted()).access.activeRecent(...args)};
  const nativeOn=true;// no readiness switch: native token acceptance and native routes always exist; configuration (fingerprints, audiences) gates honestly
  let extensionHttp;
- if(extension?.enabled===true){try{extensionHttp=createExtensionHttp({db,sessions,clock,redirects:extension.redirects,extensionOrigins:extension.origins??[],extension:new NativeSessionService(db,{clock,profile:extensionProfile(Object.values(extension.redirects??{}))})});}catch{/* Invalid extension config fails closed, never affects web/native. */}}
+ if(extension?.enabled===true){try{extensionHttp=createExtensionHttp({db,sessions,clock,redirects:extension.redirects,extensionOrigins:extension.origins??[],extension:new NativeSessionService(db,{clock,profile:extensionProfile(Object.values(extension.redirects??{})),loadCipher:async()=>(await encrypted()).cipher})});}catch{/* Invalid extension config fails closed, never affects web/native. */}}
+ // Desktop is config-free (the loopback redirect pattern lives in source) and mounted unconditionally, like native:
+ // no readiness switch, per the standing no-flags policy.
+ const desktopHttp=createDesktopHttp({db,sessions,clock,desktop:new NativeSessionService(db,{clock,profile:DESKTOP_PROFILE,loadCipher:async()=>(await encrypted()).cipher})});
  const loginHttp=lazyHttp(()=>createWebLoginHttp({db,login,clock})),sessionHttp=lazyHttp(()=>createBrowserSessionHttp({db,sessions,exchanges,renewals:new AccessRenewal(db,{clock}),clock})),logoutHttp=lazyHttp(()=>createBrowserLogoutHttp({db,sessions,clock})),reads=lazyHttp(()=>createDeviceReadHttp({db,sessions,sources,access,native:nativeOn,extensionOrigins:extensionHttp?extension.origins??[]:null,clock}));
 // Native Android boundary. Without native.assetFingerprints assetlinks is 404; without native.google the Google routes are 503.
- const nativeSessionService=new NativeSessionService(db,{clock});
+ const nativeSessionService=new NativeSessionService(db,{clock,loadCipher:async()=>(await encrypted()).cipher});
  // Google routes need an injected NativeGoogle OR audiences plus a key lookup; with neither they stay 503 (fail closed).
  const nativeGoogle=native?.google??(Array.isArray(native?.googleAudiences)&&native.googleAudiences.length&&typeof native.googleGetKey==='function'?new NativeGoogle(db,{native:nativeSessionService,audiences:native.googleAudiences,authorizedParties:native.googleAuthorizedParties??[],getKey:native.googleGetKey,clock,continuations:async()=>new GoogleContinuation(db,{cipher:(await encrypted()).cipher,clock,passkeys:managedPasskeys})}):undefined);
  // Separate service so web ceremonies never accept an android origin; shares tables, differs in binding and origin set.
@@ -154,6 +158,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
    if(url.pathname.startsWith('/v1/manage/sharing/')||url.pathname.startsWith('/v1/manage/machine/')||url.pathname==='/v1/machine/code'){handler=sharingHttp;if(!handler)return json({error:'not_found'},404);}
    else if(['/auth/extension/realtime/ticket','/auth/extension/realtime'].includes(url.pathname)){handler=realtimeExtensionHttp;if(!handler)return json({error:'not_found'},404);}
    else if(url.pathname.startsWith('/auth/extension/')){handler=extensionHttp;if(!handler)return json({error:'not_found'},404);}
+   else if(url.pathname.startsWith('/auth/desktop/'))handler=desktopHttp;
    else if(nativePaths.has(url.pathname)){if(!nativeOn)return json({error:'not_found'},404);handler=nativeHttp;}
    else if(approvalPaths.has(url.pathname)){if(!nativeOn)return json({error:'not_found'},404);handler=approvals;}
    else if(deviceKeyPaths.has(url.pathname)){if(!nativeOn)return json({error:'not_found'},404);handler=deviceKey;}

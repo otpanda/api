@@ -50,6 +50,6 @@ test('totp-create now accepts a native session at the boundary (passkey+origin p
 test('scheduled identity cleanup removes expired native exchanges and challenges, and cascades native keys with expired devices',async()=>{
  const f=await fixture();const n=new NativeSessionService(f.db,{clock:f.clock});
  await n.mint({sourceDeviceId:f.web.deviceId,challenge:await pkceChallenge(verifier),redirectUri:NATIVE_REDIRECT});await n.challenge({deviceId:f.and.deviceId,purpose:'renew'});
- const cnt=t=>f.db.sqlite.prepare(`SELECT count(*) n FROM ${t}`).get().n;assert.equal(cnt('native_exchanges'),1);assert.equal(cnt('native_challenges'),1);
- f.setNow(NOW+120000);const r=await cleanupIdentity({db:f.db,clock:f.clock,limit:100});assert.equal(r.native_exchanges,1);assert.equal(r.native_challenges,1);
- f.setNow(NOW+31*86400000);await cleanupIdentity({db:f.db,clock:f.clock,limit:100});assert.equal(cnt('native_keys'),0);f.db.sqlite.close();});
+ const cnt=t=>f.db.sqlite.prepare(`SELECT count(*) n FROM ${t}`).get().n;assert.equal(cnt('native_exchanges'),2,'the fixture claimed row persists in place (v3) plus the fresh mint');assert.equal(cnt('native_challenges'),1);
+ f.setNow(NOW+120000);const r=await cleanupIdentity({db:f.db,clock:f.clock,limit:100});assert.equal(r.native_exchanges,2,'the minted row and the claimed row (claims persist in place per the v3 receipt contract)');assert.equal(r.native_challenges,1);assert.equal(r.native_exchange_outcomes,0,'receipts outlive the code row');assert.ok(cnt('native_exchange_outcomes')>=1,'the fixture exchange left a durable receipt');
+ f.setNow(NOW+31*86400000);const r2=await cleanupIdentity({db:f.db,clock:f.clock,limit:100});assert.equal(cnt('native_keys'),0);assert.equal(cnt('native_exchange_outcomes'),0,'receipts purged at their own expiry');assert.ok(r2.native_exchange_outcomes>=1);f.db.sqlite.close();});

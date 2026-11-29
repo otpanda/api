@@ -44,8 +44,8 @@ test('approve: explicit Continue page, intent-bound CSRF, then 303 to the exact 
  // approve rotation is identical to /auth/restore: only the refresh cookie is reissued and the native CSRF cookie cleared. No recognition/remember cookie is read, set or cleared.
  {const names=r.headers.getSetCookie().map(c=>c.split('=')[0]).sort();assert.deepEqual(names,['__Host-otpanda_device','__Host-otpanda_native']);assert.match(r.headers.getSetCookie().find(c=>c.startsWith('__Host-otpanda_native=')),/Max-Age=0/);}
  const k=await newKey(),x=await f.post('/auth/native/exchange',{code:h.get('code'),verifier,redirect_uri:NATIVE_REDIRECT,renewal_key:k.pub}),xb=await x.json();
- assert.equal(x.status,200);assert.deepEqual(Object.keys(xb).sort(),['access','access_expires_at','device_id']);assert.equal((await f.sessions.authenticate(xb.access)).clientKind,'android');
- assert.equal((await f.post('/auth/native/exchange',{code:h.get('code'),verifier,redirect_uri:NATIVE_REDIRECT,renewal_key:k.pub})).status,401,'one use');f.db.sqlite.close();});
+ assert.equal(x.status,200);assert.deepEqual(Object.keys(xb).sort(),['access','access_expires_at','device_id','grant_state']);assert.equal(xb.grant_state,'none');assert.equal((await f.sessions.authenticate(xb.access)).clientKind,'android');
+ const rp=await f.post('/auth/native/exchange',{code:h.get('code'),verifier,redirect_uri:NATIVE_REDIRECT,renewal_key:k.pub});assert.equal(rp.status,200,'v3: identical replay settles positive');assert.deepEqual(await rp.json(),{device_id:xb.device_id,outcome:'existing',grant_state:'none'});f.db.sqlite.close();});
 test('approve POST refuses: no CSRF cookie, wrong/other-intent csrf, foreign Origin, no or revoked web cookie, replayed cookie; GET refuses extra or bad params',async()=>{
  const f=await fixture(),ap=await approve(f,f.web.refresh);
  const count=()=>f.db.sqlite.prepare('SELECT count(*) n FROM native_exchanges').get().n;
