@@ -2,15 +2,17 @@
 // or UI. Callers (HTTP) pass authenticated owner/device identity, never request
 // body fields. Strong proof is a passkey step-up proof bound to the exact
 // action. Enabled means fail closed: no verifier present does not bypass it.
-import {generateAccessToken,parseAccessToken,digestSecret,digestToHex} from './tokens.js';
+import {generateAccessToken,parseAccessToken,digestSecret,digestToHex,base64urlEncode} from './tokens.js';
+const sha=async text=>digestToHex(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))));
 import {hashText} from './sessions.js';
 import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA} from './session-method.js';
-// Same predicates for a second session alias, so two sessions can be compared.
-const MJOTHER=MJ.replaceAll('d.','o.').replace('p ON','po ON').replace('g ON','go ON').replace('p.credential_id=','po.credential_id=').replace('g.identity_id=','go.identity_id=');
-const MAOTHER=MA.replaceAll('d.','o.').replaceAll('p.','po.').replaceAll('g.','go.');
+// Same predicates under alias a (the session being issued), used by protectionGuard.
 const MJA=MJ.replaceAll('d.','a.').replace('p ON','pa ON').replace('g ON','ga ON').replace('p.credential_id=','pa.credential_id=').replace('g.identity_id=','ga.identity_id=');
 const MAA=MA.replaceAll('d.','a.').replaceAll('p.','pa.').replaceAll('g.','ga.');
-export const PENDING_TTL=10*60_000,PROOF_TTL=120_000,MAX_PENDING=5;
+function rnd(n){const b=new Uint32Array(1);const lim=Math.floor(0x100000000/n)*n;do crypto.getRandomValues(b);while(b[0]>=lim);return b[0]%n;}
+// Correct number plus two distinct decoys, shuffled. Two digits, 10..99.
+export function matchSet(){const c=[];while(c.length<3){const v=String(10+rnd(90));if(!c.includes(v))c.push(v);}const number=c[0];for(let i=2;i>0;i--){const j=rnd(i+1);[c[i],c[j]]=[c[j],c[i]];}return{number,choices:c};}
+export const PENDING_TTL=10*60_000,PROOF_TTL=120_000,MAX_PENDING=5,WAIT_TICKET_TTL=30_000,WAIT_SOCKET_MAX=300_000,MAX_WAIT_TICKETS=4;
 export const ACTION={enable:'extra-verification:enable',disable:'extra-verification:disable',approve:id=>`extra-verification:approve:${id}`};
 const HEX=/^[a-f0-9]{64}$/,CHAL=/^[A-Za-z0-9_-]{43}$/;
 async function split(token){const p=parseAccessToken(token);return p?{id:p.tokenId,digest:digestToHex(await digestSecret(p.secret))}:undefined;}
@@ -18,7 +20,7 @@ async function fresh(){const t=generateAccessToken();return{token:t.token,id:t.t
 // Fragment usable inside an issuance batch. Placeholders are SQL parameter
 // names such as '?12'. True when the login may proceed without extra proof.
 export function protectionGuard({owner,gen,link,recId,recDigest,pendId,pendDigest,challenge,binding,now,requirePending=false}){
- const pending=`EXISTS(SELECT 1 FROM pending_logins pl WHERE pl.pending_id=${pendId} AND pl.secret_digest=${pendDigest} AND pl.owner_id=${owner} AND pl.generation=${gen} AND pl.provider_identity_id=${link} AND pl.challenge=${challenge} AND pl.browser_binding_digest=${binding} AND pl.approved_at IS NOT NULL AND pl.consumed_at IS NULL AND pl.canceled_at IS NULL AND pl.expires_at>${now} AND ((pl.approval_method='passkey' AND EXISTS(SELECT 1 FROM passkey_credentials ap WHERE ap.credential_id=pl.approver_credential_id AND ap.owner_id=${owner} AND ap.revoked_at IS NULL)) OR (pl.approval_method='client' AND pl.local_verified_at IS NOT NULL AND EXISTS(SELECT 1 FROM device_sessions a ${MJA} WHERE a.device_id=pl.approver_device_id AND a.owner_id=${owner} AND a.generation=${gen} AND a.revoked_at IS NULL AND a.expires_at>${now} AND ${MAA}))))`;
+ const pending=`EXISTS(SELECT 1 FROM pending_logins pl WHERE pl.pending_id=${pendId} AND pl.secret_digest=${pendDigest} AND pl.owner_id=${owner} AND pl.generation=${gen} AND pl.provider_identity_id=${link} AND pl.challenge=${challenge} AND pl.browser_binding_digest=${binding} AND pl.approved_at IS NOT NULL AND pl.consumed_at IS NULL AND pl.canceled_at IS NULL AND pl.expires_at>${now} AND ((pl.approval_method='passkey' AND EXISTS(SELECT 1 FROM passkey_credentials ap WHERE ap.credential_id=pl.approver_credential_id AND ap.owner_id=${owner} AND ap.revoked_at IS NULL)) OR (pl.approval_method='client' AND (pl.local_verified_at IS NOT NULL OR pl.number_matched_at IS NOT NULL) AND EXISTS(SELECT 1 FROM device_sessions a ${MJA} WHERE a.device_id=pl.approver_device_id AND a.owner_id=${owner} AND a.generation=${gen} AND a.revoked_at IS NULL AND a.expires_at>${now} AND ${MAA}))))`;
  if(requirePending)return pending;
  return `(NOT EXISTS(SELECT 1 FROM new_device_verification v WHERE v.owner_id=${owner}) OR EXISTS(SELECT 1 FROM recognized_browsers r WHERE r.recognition_id=${recId} AND r.secret_digest=${recDigest} AND r.owner_id=${owner} AND r.generation=${gen} AND r.revoked_at IS NULL AND r.provider_identity_id=${link}) OR ${pending})`;
 }
@@ -58,8 +60,8 @@ export class ExtraVerification {
  // exact owner/generation. Bounded pending count is checked inside the write.
  async createPending({ownerId,generation,issuer,subject,challenge,browserBindingDigest,remember,context}){
   if(typeof ownerId!=='string'||!Number.isSafeInteger(generation)||typeof issuer!=='string'||typeof subject!=='string'||!CHAL.test(challenge??'')||!HEX.test(browserBindingDigest??'')||typeof remember!=='boolean'||typeof context!=='string'||context.length>4096)return undefined;
-  const now=this.now(),f=await fresh();
-  const r=await this.db.prepare(`INSERT INTO pending_logins(pending_id,secret_digest,owner_id,provider_identity_id,generation,challenge,browser_binding_digest,remember,context,created_at,expires_at) SELECT ?1,?2,?3,g.identity_id,?4,?5,?6,?7,?8,?9,?10 FROM provider_identities g WHERE g.issuer=?11 AND g.subject=?12 AND g.owner_id=?3 AND g.revoked_at IS NULL AND EXISTS(SELECT 1 FROM new_device_verification v WHERE v.owner_id=?3) AND EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=?3 AND s.generation=?4) AND (SELECT count(*) FROM pending_logins WHERE owner_id=?3 AND consumed_at IS NULL AND canceled_at IS NULL AND expires_at>?9)<${MAX_PENDING}`).bind(f.id,f.digest,ownerId,generation,challenge,browserBindingDigest,remember?1:0,context,now,now+PENDING_TTL,issuer,subject).run();
+  const now=this.now(),f=await fresh(),m=matchSet();
+  const r=await this.db.prepare(`INSERT INTO pending_logins(pending_id,secret_digest,owner_id,provider_identity_id,generation,challenge,browser_binding_digest,remember,context,created_at,expires_at,match_number,match_choices) SELECT ?1,?2,?3,g.identity_id,?4,?5,?6,?7,?8,?9,?10,?13,?14 FROM provider_identities g WHERE g.issuer=?11 AND g.subject=?12 AND g.owner_id=?3 AND g.revoked_at IS NULL AND EXISTS(SELECT 1 FROM new_device_verification v WHERE v.owner_id=?3) AND EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=?3 AND s.generation=?4) AND (SELECT count(*) FROM pending_logins WHERE owner_id=?3 AND consumed_at IS NULL AND canceled_at IS NULL AND expires_at>?9)<${MAX_PENDING}`).bind(f.id,f.digest,ownerId,generation,challenge,browserBindingDigest,remember?1:0,context,now,now+PENDING_TTL,issuer,subject,m.number,JSON.stringify(m.choices)).run();
   return r.meta.changes>=1?{pendingId:f.id,token:f.token,expiresAt:now+PENDING_TTL}:undefined;
  }
  // Metadata for an approving screen: ids and times only, never context.
@@ -77,6 +79,29 @@ export class ExtraVerification {
   const r=await this.db.prepare(`UPDATE pending_logins SET approved_at=?1,approval_method='client',approver_device_id=?2,local_verified_at=?1 WHERE pending_id=?3 AND owner_id=?4 AND generation=?5 AND approved_at IS NULL AND consumed_at IS NULL AND canceled_at IS NULL AND expires_at>?1 AND EXISTS(SELECT 1 FROM device_sessions d ${MJ} WHERE d.device_id=?2 AND d.owner_id=?4 AND d.generation=?5 AND d.revoked_at IS NULL AND d.created_at<=?1 AND d.expires_at>?1 AND d.created_at<pending_logins.created_at AND d.browser_binding_digest IS NOT pending_logins.browser_binding_digest AND ${MA}) AND EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=?4 AND s.generation=?5)`).bind(now,deviceId,pendingId,ownerId,generation).run();
   return r.meta.changes>=1;
  }
+
+ // Number-match client approval. Eligibility is the same as approveWithClient
+ // (same owner and generation, active session that predates the attempt, a
+ // different browser than the requester, not phone-signin delegated) but needs
+ // no separate local verifier: the proof is picking the number shown on the
+ // requester screen. The right number approves; a wrong number from an
+ // eligible approver denies the attempt terminally. Both are single guarded
+ // writes, mutually exclusive, so there is no check-then-act window.
+ async decideWithNumber({ownerId,deviceId,generation,pendingId,number}){
+  if(typeof ownerId!=='string'||typeof deviceId!=='string'||!Number.isSafeInteger(generation)||typeof pendingId!=='string'||typeof number!=='string'||!/^[1-9][0-9]$/.test(number))return undefined;
+  const now=this.now(),ok=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} WHERE d.device_id=?2 AND d.owner_id=?4 AND d.generation=?5 AND d.revoked_at IS NULL AND d.created_at<=?1 AND d.expires_at>?1 AND d.created_at<pending_logins.created_at AND d.browser_binding_digest IS NOT pending_logins.browser_binding_digest AND ${MA}) AND EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=?4 AND s.generation=?5)`;
+  const base=`pending_id=?3 AND owner_id=?4 AND generation=?5 AND match_number IS NOT NULL AND approved_at IS NULL AND consumed_at IS NULL AND canceled_at IS NULL AND expires_at>?1 AND `+ok;
+  const a=await this.db.prepare(`UPDATE pending_logins SET approved_at=?1,approval_method='client',approver_device_id=?2,number_matched_at=?1 WHERE ${base} AND match_number=?6`).bind(now,deviceId,pendingId,ownerId,generation,number).run();
+  if(a.meta.changes>=1)return 'approved';
+  const d=await this.db.prepare(`UPDATE pending_logins SET canceled_at=?1 WHERE ${base} AND match_number<>?6`).bind(now,deviceId,pendingId,ownerId,generation,number).run();
+  return d.meta.changes>=1?'denied':undefined;
+ }
+ // Approver screen list: choices appear only for a device that is eligible now.
+ async listForClient({ownerId,deviceId,generation}){
+  if(typeof ownerId!=='string'||typeof deviceId!=='string'||!Number.isSafeInteger(generation))return [];
+  const now=this.now(),r=await this.db.prepare(`SELECT pending_id,created_at,expires_at,match_choices FROM pending_logins WHERE owner_id=?3 AND generation=?4 AND match_number IS NOT NULL AND approved_at IS NULL AND consumed_at IS NULL AND canceled_at IS NULL AND expires_at>?1 AND EXISTS(SELECT 1 FROM device_sessions d ${MJ} WHERE d.device_id=?2 AND d.owner_id=?3 AND d.generation=?4 AND d.revoked_at IS NULL AND d.created_at<=?1 AND d.expires_at>?1 AND d.created_at<pending_logins.created_at AND d.browser_binding_digest IS NOT pending_logins.browser_binding_digest AND ${MA}) AND EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=?3 AND s.generation=?4) ORDER BY created_at`).bind(now,deviceId,ownerId,generation).all();
+  return r.results.map(x=>({pendingId:x.pending_id,createdAt:x.created_at,expiresAt:x.expires_at,expiresInMs:x.expires_at-now,choices:JSON.parse(x.match_choices)}));
+ }
  async approveWithPasskey({proof,pendingId}){
   if(typeof pendingId!=='string')return undefined;
   const now=await this.#strong(proof,ACTION.approve(pendingId));if(now===undefined)return undefined;
@@ -87,6 +112,28 @@ export class ExtraVerification {
  async cancel({ownerId,generation,pendingId}){
   const r=await this.db.prepare('UPDATE pending_logins SET canceled_at=?1 WHERE pending_id=?2 AND owner_id=?3 AND generation=?4 AND consumed_at IS NULL AND canceled_at IS NULL').bind(this.now(),pendingId,ownerId,generation).run();return r.meta.changes>=1;
  }
+ // Requester wait-socket ticket for a still-waiting pending. The CALLER has
+ // already authenticated the requester (web: the pending token; native: the
+ // pending token plus the install-key binding); this only mints. Bounded
+ // outstanding per pending, written only while the pending is live and not yet
+ // decided. The ticket redeems once (redeemWait); no data rides the socket.
+ async waitTicket({id,digest,browserBindingDigest}){
+  if(typeof id!=='string'||!HEX.test(digest??'')||(browserBindingDigest!==undefined&&!HEX.test(browserBindingDigest)))return undefined;
+  const now=this.now(),tid=base64urlEncode(crypto.getRandomValues(new Uint8Array(12))),secret=base64urlEncode(crypto.getRandomValues(new Uint8Array(32))),sd=await sha(secret);
+  await this.db.prepare('DELETE FROM protection_wait_tickets WHERE pending_id=?1 AND expires_at<=?2').bind(id,now).run();
+  const r=await this.db.prepare(`INSERT INTO protection_wait_tickets(ticket_id,secret_digest,pending_id,created_at,expires_at,close_at) SELECT ?1,?2,p.pending_id,?4,?4+${WAIT_TICKET_TTL},min(p.expires_at,?4+${WAIT_SOCKET_MAX}) FROM pending_logins p WHERE p.pending_id=?3 AND p.secret_digest=?5 AND (?6 IS NULL OR p.browser_binding_digest=?6) AND p.created_at<=?4 AND p.expires_at>?4 AND p.approved_at IS NULL AND p.consumed_at IS NULL AND p.canceled_at IS NULL AND (SELECT count(*) FROM protection_wait_tickets t WHERE t.pending_id=p.pending_id AND t.expires_at>?4)<${MAX_WAIT_TICKETS}`).bind(tid,sd,id,now,digest,browserBindingDigest??null).run();
+  if(r.meta.changes<1)return undefined;
+  const row=await this.db.prepare('SELECT close_at FROM protection_wait_tickets WHERE ticket_id=?1').bind(tid).first();
+  return row?{ticket:`pw1.${tid}.${secret}`,expiresAt:now+WAIT_TICKET_TTL,closeAt:row.close_at,serverTime:now}:undefined;
+ }
+ // Single-use redemption: the DELETE is the check and the spend. A ticket for a
+ // pending that is no longer waiting is left to expire and returns nothing.
+ async redeemWait({ticketId,secret}){
+  if(typeof ticketId!=='string'||typeof secret!=='string')return undefined;
+  const now=this.now(),sd=await sha(secret);
+  const row=await this.db.prepare('DELETE FROM protection_wait_tickets WHERE ticket_id=?1 AND secret_digest=?2 AND expires_at>?3 AND close_at>?3 AND EXISTS(SELECT 1 FROM pending_logins p WHERE p.pending_id=protection_wait_tickets.pending_id AND p.expires_at>?3 AND p.approved_at IS NULL AND p.consumed_at IS NULL AND p.canceled_at IS NULL) RETURNING pending_id,close_at').bind(ticketId,sd,now).first();
+  return row?{pendingId:row.pending_id,closeAt:row.close_at}:undefined;
+ }
  // Poll by the waiting browser. Reveals only status and, once approved, the
  // opaque context. Does not consume; issuance consumes atomically.
  async poll({token,browserBindingDigest}){
@@ -94,7 +141,7 @@ export class ExtraVerification {
   const row=await this.db.prepare('SELECT * FROM pending_logins WHERE pending_id=?1 AND secret_digest=?2 AND browser_binding_digest=?3').bind(t.id,t.digest,browserBindingDigest).first();
   if(!row||row.canceled_at!==null||row.consumed_at!==null)return{status:'denied'};
   if(row.expires_at<=this.now())return{status:'expired'};
-  if(row.approved_at===null)return{status:'waiting'};
+  if(row.approved_at===null)return{status:'waiting',number:row.match_number??undefined};
   return{status:'approved',context:row.context,remember:row.remember===1,pendingId:row.pending_id,digest:t.digest};
  }
 

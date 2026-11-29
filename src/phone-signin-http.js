@@ -23,12 +23,13 @@ const BEGIN_PER_ADDRESS=8;
 const WAIT_TICKET=/^ps1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})$/;
 const WAIT_SUBPROTOCOL='otpanda.v1';
 const SHAPE={
- begin:['challenge','request_key_jwk'],
+ begin:[['challenge','request_key_jwk'],['challenge','instant','request_key_jwk']],
  time:[],
  presentation:['request_id'],
  status:['at','request_id','signature'],
  answer:['at','request_id','signature'],
  scan:['rendezvous','request_id'],
+ 'scan-approve':['rendezvous','request_id'],
  pending:[],
  'wait-ticket':['at','request_id','signature'],
  challenge:[['request_id'],['key_id','request_id']],
@@ -96,13 +97,21 @@ export function createPhoneSigninHttp({service,db,origin,resolveUser,connect=nul
    // Fixed-window begin allowance per ingress address over the request lifetime (existing hashed rate_buckets, no new retention).
    const pend=await takeRateLimit(db,'phone-signin:begin-pending:'+clientAddress,{now:clock(),limit:BEGIN_PER_ADDRESS,windowMs:REQUEST_TTL});
    if(!pend.allowed)return json({error:'rate_limited'},429,{'Retry-After':String(pend.retryAfter),...cors});
-   const r=await service.begin({requestKeyJwk:data.request_key_jwk,challenge:data.challenge});
+   if('instant' in data&&data.instant!==true)return json({error:'invalid_request'},400,cors);
+   const r=await service.begin({requestKeyJwk:data.request_key_jwk,challenge:data.challenge,instant:data.instant===true});
    return r?json(r,200,cors):json({error:'invalid_request'},400,cors);
   }
-  if(path==='scan'||path==='decide'||path==='challenge'||path==='pending'||path==='presentation'){
+  if(path==='scan'||path==='scan-approve'||path==='decide'||path==='challenge'||path==='pending'||path==='presentation'){
    const user=await resolveUser(bearerToken(request.headers.get('authorization')));
    if(!user)return json({error:'invalid_grant'},401,cors);
-   const r=path==='presentation'?await service.presentation({user,requestId:data.request_id}):path==='scan'
+   // Mixed-version guard: a request is either an instant (QR approves at once) or a legacy number request. An approver
+   // app of the other generation gets an explicit update-required answer instead of a ticket that can never finish.
+   if(path==='scan'||path==='scan-approve'||path==='decide'){
+    const mode=await service.requestMode({requestId:data.request_id});
+    if(mode!==undefined&&(path==='scan-approve')!==mode)return json({error:'update_required'},426,{...cors,'Cache-Control':'no-store'});
+   }
+   const r=path==='presentation'?await service.presentation({user,requestId:data.request_id}):path==='scan-approve'
+    ?await service.scanApprove({user,requestId:data.request_id,rendezvous:data.rendezvous}):path==='scan'
     ?await service.scan({user,requestId:data.request_id,rendezvous:data.rendezvous})
     :path==='decide'
     ?await service.decide({user,requestId:data.request_id,number:data.number??undefined,proof:data.proof??undefined,deny:data.deny===true})

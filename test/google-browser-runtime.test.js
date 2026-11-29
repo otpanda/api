@@ -15,7 +15,7 @@ import { createGoogleBrowserFlow } from '../src/google-browser-flow.js';
 import { CodeCipher } from '../src/code-cipher.js';
 import { base64urlEncode } from '../src/tokens.js';
 const encoder = new TextEncoder();
-async function setup({ wrongNonce = false, wrongAudience = false, tamperSignature = false, wrongIssuer = false, expiredToken = false, missingIdToken = false, remember = true, email = 'a@gmail.com' } = {}) {
+async function setup({ wrongNonce = false, wrongAudience = false, tamperSignature = false, wrongIssuer = false, expiredToken = false, missingIdToken = false, remember = true, email = 'a@gmail.com', connect, notify } = {}) {
   const db = database();let clockNow=Date.now();
   const sessions = new SessionService(db, { origin: 'https://app.test' });
   const encryptionKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
@@ -39,7 +39,7 @@ async function setup({ wrongNonce = false, wrongAudience = false, tamperSignatur
     if (tamperSignature) signature[0] ^= 1;
     return Response.json({ access_token: 'synthetic-provider-token', token_type: 'Bearer', ...(missingIdToken ? {} : { id_token: header + '.' + payload + '.' + base64urlEncode(signature) }) });
   };
-  const flow=await createGoogleBrowserRuntime({db,keys:new Map([['test',encryptionKey]]),activeKeyId:'test',clientId:'client.apps.googleusercontent.com',clientSecret:'synthetic-secret',clock:()=>clockNow,oauthOptions:{[oauth.customFetch]:mockedFetch}});
+  const flow=await createGoogleBrowserRuntime({db,keys:new Map([['test',encryptionKey]]),activeKeyId:'test',clientId:'client.apps.googleusercontent.com',clientSecret:'synthetic-secret',clock:()=>clockNow,connect,notify,oauthOptions:{[oauth.customFetch]:mockedFetch}});
   const start=await flow.fetch(new Request('https://otpanda-api.abrahammurciano.workers.dev/auth/google/start?'+new URLSearchParams({challenge:await oauth.calculatePKCECodeChallenge('v'.repeat(43)),state:'s'.repeat(43),redirect_uri:'https://otpanda.github.io/app/',remember:remember?'yes':'no'})));
   const target=new URL(start.headers.get('location'));nonce=target.searchParams.get('nonce');const cookie=start.headers.get('set-cookie').split(';')[0];
   const callback=(binding=cookie,state=target.searchParams.get('state'))=>new Request('https://otpanda-api.abrahammurciano.workers.dev/auth/callback?'+new URLSearchParams({code:'synthetic-code',state}),{headers:{cookie:binding}});
@@ -70,3 +70,19 @@ test('regression: approved new-device login still completes when the security ou
  const final=new URLSearchParams(new URL(finish.headers.get('Location')).hash.slice(1));assert.ok(final.get('code'));assert.equal(x.db.sqlite.prepare('SELECT count(*) n FROM device_sessions').get().n,2);assert.equal(x.db.sqlite.prepare('SELECT consumed_at FROM pending_logins').get().consumed_at,x.now());
 assert.equal(x.db.sqlite.prepare('SELECT count(*) n FROM device_sessions WHERE revoked_at IS NULL').get().n,2,'new device stays active');});
 test('external-email Google callback directly creates provider account and session without email challenge',async()=>{const x=await setup({email:'external@example.test'}),r=await x.flow.fetch(x.callback()),f=new URLSearchParams(new URL(r.headers.get('location')).hash.slice(1));assert.equal(r.status,303);assert.ok(f.get('code'));assert.ok(f.get('enrollment'));assert.equal(f.has('google'),false);assert.equal(x.db.sqlite.prepare('SELECT count(*) n FROM accounts').get().n,1);assert.equal(x.db.sqlite.prepare('SELECT count(*) n FROM device_sessions').get().n,1);assert.equal(x.db.sqlite.prepare('SELECT count(*) n FROM auth_challenges').get().n,0);assert.equal(x.db.sqlite.prepare('SELECT count(*) n FROM google_continuations').get().n,0);});
+
+test('requester wait socket through the real Google runtime: ticket by pending token, one-use upgrade into protection-wait:<pendingId>, hub poked on creation',async()=>{
+ const joins=[],pokes=[],x=await setup({connect:async(info,request)=>{joins.push(info);return new Response(null,{status:204});},notify:async o=>{pokes.push(o);}});
+ const now=x.now(),account=await new GoogleAccountService(x.db,{clock:x.now}).resolve({issuer:'https://accounts.google.com',subject:'person-1',email:'a@gmail.com',authoritative:true}),sessions=new DeviceSessionService(x.db,{clock:x.now});
+ assert.ok(await sessions.issue({proof:{authMethod:'google',issuer:'https://accounts.google.com',subject:'person-1',ownerId:account.ownerId,generation:0,purpose:'authenticate',verifiedAt:now},clientKind:'web',browserBindingDigest:'1'.repeat(64)}));
+ x.db.sqlite.prepare('INSERT INTO new_device_verification VALUES(?,?,0)').run(account.ownerId,now);x.setNow(now+1000);
+ const response=await x.flow.fetch(x.callback()),pending=JSON.parse(new URLSearchParams(new URL(response.headers.get('Location')).hash.slice(1)).get('protection'));
+ assert.deepEqual(pokes,[account.ownerId],'creation pokes the owner hub');
+ const api='https://otpanda-api.abrahammurciano.workers.dev',app='https://otpanda.github.io';
+ const tr=await x.flow.fetch(new Request(api+'/auth/google/protection/wait-ticket',{method:'POST',headers:{Origin:app,'Content-Type':'application/json','X-OTPanda-Pending':pending.token},body:'{}'}),{clientAddress:'192.0.2.1'}),t=await tr.json();
+ assert.equal(tr.status,200);assert.match(t.ticket,/^pw1\./);
+ const up=()=>x.flow.fetch(new Request(api+'/auth/google/protection/wait',{headers:{Origin:app,Upgrade:'websocket','Sec-WebSocket-Protocol':'otpanda.v1, '+t.ticket}}),{clientAddress:'192.0.2.2'});
+ assert.equal((await up()).status,204);assert.equal(joins.length,1);assert.deepEqual(joins[0],{ownerId:'protection-wait:'+pending.pendingId,deviceId:'r-'+pending.pendingId,closeAt:joins[0].closeAt});assert.ok(joins[0].closeAt>x.now());
+ assert.equal((await up()).status,401,'one use');
+ const bare=await setup();const none=await bare.flow.fetch(new Request(api+'/auth/google/protection/wait-ticket',{method:'POST',headers:{Origin:app,'Content-Type':'application/json','X-OTPanda-Pending':'x'},body:'{}'}),{clientAddress:'192.0.2.3'});assert.equal(none.status,404,'no hub: route absent');
+});

@@ -1,6 +1,7 @@
 // Native Android sessions, isolated. A native device is created only inside the one-use PKCE
 // claim; the Keystore P-256 public key is bound there and nowhere else. There is no bearer
 // refresh secret: renewal and logout are signed server nonces. Device ID alone is never authority.
+import {protectionGuard} from './extra-verification.js';
 import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA,SESSION_METHOD_JOIN_DELEGATED as MJD,SESSION_METHOD_ACTIVE_DELEGATED as MAD} from './session-method.js';
 import {generateAccessToken,parseAccessToken,digestSecret,digestToHex,base64urlDecode} from './tokens.js';
 import {importRenewalKey} from './access-renewal.js';
@@ -125,15 +126,16 @@ export class NativeSessionService{
  // Provider (Google) native device. The identity link, generation and "extra verification" gate are re-checked inside the write;
  // a protected owner (new_device_verification) is refused so the browser flow, which can verify, must be used.
  // recognition: {id,digest} presented by this install (same recognized_browsers row web uses). newRecognition: {id,digest} to record in the same batch.
- async issueProvider({ownerId,generation,issuer,subject,renewalKey,recognition,newRecognition,strong=false}){
+ async issueProvider({ownerId,generation,issuer,subject,renewalKey,recognition,newRecognition,strong=false,pending}){
   if(this.kind!=='android'||!await importRenewalKey(renewalKey)||typeof ownerId!=='string'||!Number.isSafeInteger(generation)||typeof issuer!=='string'||typeof subject!=='string')return undefined;
   const at=this.now(),dev=generateAccessToken().tokenId,access=generateAccessToken(),hash=digestToHex(await digestSecret(access.secret));
   const link=`(SELECT g.identity_id FROM provider_identities g WHERE g.issuer=?7 AND g.subject=?8 AND g.owner_id=?2 AND g.revoked_at IS NULL)`;
   const results=await this.db.batch([
-   this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,credential_id,provider_identity_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?1,?2,NULL,${link},?4,'${this.kind}',?5,?5,?6 WHERE ${link} IS NOT NULL AND EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=?2 AND s.generation=?4) AND (SELECT count(*) FROM device_sessions WHERE owner_id=?2 AND revoked_at IS NULL AND expires_at>?5)<${MAX_DEVICES} AND (${strong===true?'1=1 OR ':''}NOT EXISTS(SELECT 1 FROM new_device_verification v WHERE v.owner_id=?2) OR EXISTS(SELECT 1 FROM recognized_browsers r WHERE r.recognition_id=?9 AND r.secret_digest=?10 AND r.owner_id=?2 AND r.generation=?4 AND r.revoked_at IS NULL AND r.provider_identity_id=${link}))`).bind(dev,ownerId,null,generation,at,at+IDLE,issuer,subject,recognition?.id??'',recognition?.digest??''),
+   this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,credential_id,provider_identity_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?1,?2,NULL,${link},?4,'${this.kind}',?5,?5,?6 WHERE ${link} IS NOT NULL AND EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=?2 AND s.generation=?4) AND (SELECT count(*) FROM device_sessions WHERE owner_id=?2 AND revoked_at IS NULL AND expires_at>?5)<${MAX_DEVICES} AND (${strong===true?'1=1 OR ':''}${protectionGuard({owner:'?2',gen:'?4',link,recId:'?9',recDigest:'?10',pendId:'?11',pendDigest:'?12',challenge:'?13',binding:'?14',now:'?5'})})`).bind(dev,ownerId,null,generation,at,at+IDLE,issuer,subject,recognition?.id??'',recognition?.digest??'',pending?.id??'',pending?.digest??'',pending?.challenge??'',pending?.binding??''),
    this.db.prepare('INSERT INTO native_keys (device_id,public_key,created_at) SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?1)').bind(dev,renewalKey,at),
    this.db.prepare('INSERT INTO device_access_handles (handle_id,secret_digest,device_id,created_at,expires_at) SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM native_keys WHERE device_id=?3)').bind(access.tokenId,hash,dev,at,at+ACCESS),
    this.db.prepare('INSERT INTO recognized_browsers (recognition_id,secret_digest,owner_id,provider_identity_id,generation,created_at) SELECT ?1,?2,d.owner_id,d.provider_identity_id,d.generation,?4 FROM device_sessions d WHERE length(?1)>0 AND d.device_id=?3 AND d.provider_identity_id IS NOT NULL AND EXISTS(SELECT 1 FROM device_access_handles WHERE device_id=?3)').bind(newRecognition?.id??'',newRecognition?.digest??'',dev,at),
+   this.db.prepare('UPDATE pending_logins SET consumed_at=?2 WHERE pending_id=?1 AND secret_digest=?3 AND consumed_at IS NULL AND approved_at IS NOT NULL AND EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?4)').bind(pending?.id??'',at,pending?.digest??'',dev),
   ]);
   if(results[2].meta.changes<1)return undefined;
   return {deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE,recorded:!!newRecognition&&results[3].meta.changes>=1};

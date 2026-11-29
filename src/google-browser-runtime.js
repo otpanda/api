@@ -15,7 +15,7 @@ import {appFailure} from './silent-bridge.js';
 import {linkReturnBase} from './native-link-return.js';
 const linkFailure=(state,reason,base='https://otpanda.github.io/app/')=>{const t=new URL(base);t.hash=new URLSearchParams({link:reason,state:/^[A-Za-z0-9_-]{43}$/.test(state)?state:''});const h=new Headers({...securityHeaders,Location:t.href,'Referrer-Policy':'no-referrer'});h.append('Set-Cookie',cookie('__Host-otpanda_google','',0));h.append('Set-Cookie',cookie('__Host-otpanda_google_link','',0));return new Response(null,{status:303,headers:h});};
 const ISSUER='https://accounts.google.com',APP='https://otpanda.github.io/app/';
-export async function createGoogleBrowserRuntime({db,keys,activeKeyId,clientId,clientSecret,clock=Date.now,oauthOptions={},mail}={}){
+export async function createGoogleBrowserRuntime({db,keys,activeKeyId,clientId,clientSecret,clock=Date.now,oauthOptions={},mail,notify,connect}={}){
  if(typeof clientId!=='string'||!clientId.endsWith('.apps.googleusercontent.com')||typeof clientSecret!=='string'||!clientSecret)throw new TypeError('Google client configuration required');
  const discovery=await oauth.discoveryRequest(new URL(ISSUER),oauthOptions),server=await oauth.processDiscoveryResponse(new URL(ISSUER),discovery);
  if(server.issuer!==ISSUER||!server.code_challenge_methods_supported?.includes('S256')||!server.id_token_signing_alg_values_supported?.includes('RS256')||!server.token_endpoint_auth_methods_supported?.includes('client_secret_post'))throw Error('Unexpected Google metadata');
@@ -38,7 +38,7 @@ export async function createGoogleBrowserRuntime({db,keys,activeKeyId,clientId,c
   if(!issued){
    if(protectionPending||!await protection.enabled(account.ownerId))return appFailure(appState,'restart');
    const now=clock(),expiresAt=now+600000,context={ownerId:'protected-google',recordId:'pending',serviceId:ISSUER,receivedAt:now,expiresAt},encrypted=await cipher.encrypt(JSON.stringify({identity,appState,challenge,remember,verifiedAt,generation:account.generation}),context);
-   const pending=await protection.createPending({ownerId:account.ownerId,generation:account.generation,issuer:identity.issuer,subject:identity.subject,challenge,browserBindingDigest:await hashText(await hashText(binding)),remember,context:JSON.stringify({...encrypted,receivedAt:now,expiresAt})});if(!pending)return appFailure(appState,'retry');const target=new URL(APP);target.hash=new URLSearchParams({protection:JSON.stringify(pending),state:appState});return new Response(null,{status:303,headers:{...securityHeaders,Location:target.href,'Set-Cookie':cookie('__Host-otpanda_google_pending',binding,600)}});
+   const pending=await protection.createPending({ownerId:account.ownerId,generation:account.generation,issuer:identity.issuer,subject:identity.subject,challenge,browserBindingDigest:await hashText(await hashText(binding)),remember,context:JSON.stringify({...encrypted,receivedAt:now,expiresAt})});if(!pending)return appFailure(appState,'retry');if(typeof notify==='function'){try{await notify(account.ownerId);}catch{}}const target=new URL(APP);target.hash=new URLSearchParams({protection:JSON.stringify(pending),state:appState});return new Response(null,{status:303,headers:{...securityHeaders,Location:target.href,'Set-Cookie':cookie('__Host-otpanda_google_pending',binding,600)}});
   }
   const enroll=await new FirstPasskeyEnrollment(db,{clock}).issue({ownerId:account.ownerId,deviceId:issued.deviceId,generation:account.generation,issuer:identity.issuer,subject:identity.subject,verifiedAt});
   const target=new URL(APP);target.hash=new URLSearchParams({code:issued.code,state:appState,...(enroll?{enrollment:enroll.token}:{})});
@@ -53,7 +53,7 @@ export async function createGoogleBrowserRuntime({db,keys,activeKeyId,clientId,c
   const target=new URL(base);target.hash=new URLSearchParams({google:JSON.stringify(pending),state:appState});return new Response(null,{status:303,headers:{...securityHeaders,Location:target.href,'Referrer-Policy':'no-referrer'}});
  };
  const flow=createGoogleBrowserFlow({completeLink,db,cipher,server,client:{client_id:clientId,id_token_signed_response_alg:'RS256'},clientAuthentication:oauth.ClientSecretPost(clientSecret),clock,oauthOptions,complete});
- const protectionHttp=createGoogleProtectionHttp({db,service:protection,cipher,complete,clock});
+ const protectionHttp=createGoogleProtectionHttp({db,service:protection,cipher,complete,clock,connect:typeof connect==='function'?({pendingId,closeAt},request)=>connect({ownerId:'protection-wait:'+pendingId,deviceId:'r-'+pendingId,closeAt},request):undefined});
  const continuationHttp=createGoogleContinuationHttp({db,continuations,complete,clock});
  return{continuations,async fetch(request,metadata){if(new URL(request.url).pathname.startsWith('/auth/google/protection/'))return protectionHttp.fetch(request,metadata);if(new URL(request.url).pathname.startsWith('/auth/google/continue/'))return continuationHttp.fetch(request,metadata);const path=new URL(request.url).pathname;return path==='/auth/google/link/start'?flow.startLink(request,metadata):path==='/auth/google/start'?flow.start(request):flow.callback(request);}};
 }

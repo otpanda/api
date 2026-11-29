@@ -24,7 +24,7 @@ const bindOf=(token,challenge,state)=>hashText(JSON.stringify(['native-approve-v
 function page(nonce,body,extra={}){return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>OTPanda</title><style nonce="${nonce}">${BRAND_FONT_CSS}*{box-sizing:border-box}body{margin:0;background:#f5f8f7;color:#102d23;font:16px/1.5 Figtree,system-ui,sans-serif}.brand{display:flex;align-items:center;gap:10px;font-family:BricolageGrotesque,system-ui,sans-serif;font-size:22px;font-weight:800;margin-bottom:36px}.brand svg{width:44px;height:44px;flex:none}main{max-width:480px;margin:clamp(24px,8vh,80px) auto;padding:28px}h1{font-family:BricolageGrotesque,system-ui,sans-serif;font-size:32px;line-height:1.15;letter-spacing:-.8px;margin:0 0 20px}p{color:#52665e;margin:0 0 24px}button{width:100%;border:0;border-radius:999px;background:#0a7955;color:white;font:600 16px Figtree,system-ui,sans-serif;min-height:48px;padding:12px 20px;cursor:pointer}button:hover{background:#086749}button:focus-visible{outline:3px solid #102d23;outline-offset:4px}@media(max-width:360px){main{padding:24px}h1{font-size:28px}}</style></head><body><main><header class="brand">${BRAND_MARK}<span>OTPanda</span></header>${body}</main></body></html>`,{headers:{...securityHeaders,'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'same-origin','Content-Security-Policy':`default-src 'none'; style-src 'nonce-${nonce}'; font-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,...extra}});}
 // Android apk-key-hash origin for each configured release signer: base64url of the SHA-256 certificate digest.
 export function androidOriginsFromFingerprints(prints=[]){return [...new Set(prints.map(p=>{const hex=String(p).replaceAll(':','');if(!/^[0-9A-Fa-f]{64}$/.test(hex))throw new TypeError('SHA-256 certificate fingerprints required');return 'android:apk-key-hash:'+base64urlEncode(Uint8Array.from(hex.match(/../g),h=>parseInt(h,16)));}))];}
-export function createNativeHttp({sessions,native,db,google,passkeys,assetFingerprints=[],clock=Date.now}={}){
+export function createNativeHttp({sessions,native,db,google,passkeys,assetFingerprints=[],clock=Date.now,connect}={}){
  if(!sessions||!native||!db)throw new TypeError('Native dependencies required');
  const prints=assetFingerprints.map(String);if(prints.some(p=>!FP.test(p)))throw new TypeError('SHA-256 certificate fingerprints required');
  return {async fetch(request,{clientAddress}={}){
@@ -38,7 +38,20 @@ export function createNativeHttp({sessions,native,db,google,passkeys,assetFinger
    if(request.method!=='GET')return none(405);const nonce=base64urlEncode(crypto.getRandomValues(new Uint8Array(18)));
    return page(nonce,'<h1>Open the OTPanda app</h1><p>Return to the OTPanda app to finish signing in. You can close this page.</p>');
   }
-  const approve=p==='/auth/native/approve',tokenRoute=['/auth/native/exchange','/auth/native/challenge','/auth/native/renew','/auth/native/logout','/auth/native/google/begin','/auth/native/google/complete','/auth/native/passkey/begin','/auth/native/passkey/complete','/auth/native/google/continue/begin','/auth/native/google/continue/finish'].includes(p);
+  const approve=p==='/auth/native/approve',tokenRoute=['/auth/native/exchange','/auth/native/challenge','/auth/native/renew','/auth/native/logout','/auth/native/google/begin','/auth/native/google/complete','/auth/native/passkey/begin','/auth/native/passkey/complete','/auth/native/google/continue/begin','/auth/native/google/continue/finish','/auth/native/google/verify/status','/auth/native/google/verify/complete','/auth/native/google/verify/wait-ticket'].includes(p);
+  if(p==='/auth/native/google/verify/wait'){
+   // Requester wait socket for a pending Google sign-in on this install. GET upgrade, NO Origin, the one-use ticket in Sec-WebSocket-Protocol.
+   // Without a wired hub the route does not exist (the app keeps its bounded backoff poll). Content-free: on open the app re-reads its status.
+   if(typeof connect!=='function'||typeof google?.protection?.redeemWait!=='function')return failure(404,'not_found');
+   if(request.method!=='GET'||request.headers.get('upgrade')?.toLowerCase()!=='websocket')return failure(405,'method_not_allowed');
+   if(request.headers.has('origin')||url.search)return failure(403,'forbidden');
+   if(typeof clientAddress!=='string'||!clientAddress||clientAddress.length>128)return failure(503,'unavailable');
+   const offered=(request.headers.get('sec-websocket-protocol')??'').split(',').map(v=>v.trim()).filter(Boolean),m=offered.length===2&&offered[0]==='otpanda.v1'?/^pw1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})$/.exec(offered[1]):null;
+   if(!m)return failure(400,'invalid_request');
+   if(!(await takeRateLimit(db,'native:'+p+':'+clientAddress,{now:clock(),limit:30})).allowed)return failure(429,'rate_limited');
+   const spent=await google.protection.redeemWait({ticketId:m[1],secret:m[2]});
+   return spent?connect(spent,request):failure(401,'invalid_grant');
+  }
   if(!approve&&!tokenRoute)return failure(404,'not_found');
   if(typeof clientAddress!=='string'||!clientAddress||clientAddress.length>128)return failure(503,'unavailable');
   if(tokenRoute){
@@ -48,12 +61,24 @@ export function createNativeHttp({sessions,native,db,google,passkeys,assetFinger
    if(p==='/auth/native/google/begin'||p==='/auth/native/google/complete'){
     if(!google?.configured)return failure(503,'unavailable');// no audience configured: fail closed
     if(p.endsWith('/begin')){if((await boundedText(request,16))!=='')return failure(400,'invalid_request');const b=await google.begin();return b?json({nonce:b.nonce,expires_at:b.expiresAt},200,{'Cache-Control':'no-store'}):failure(503,'unavailable');}
-    const d=await jsonBody(request,['id_token,renewal_key','id_token,recognition,renewal_key','id_token,remember,renewal_key','id_token,recognition,remember,renewal_key']);if(!d)return failure(400,'invalid_request');
-    if((d.recognition!==undefined&&(typeof d.recognition!=='string'||d.recognition.length>200))||(d.remember!==undefined&&typeof d.remember!=='boolean'))return failure(400,'invalid_request');
-    const r=await google.complete({idToken:d.id_token,renewalKey:d.renewal_key,recognition:d.recognition,remember:d.remember});
+    const d=await jsonBody(request,['id_token,renewal_key','id_token,recognition,renewal_key','id_token,remember,renewal_key','id_token,recognition,remember,renewal_key','id_token,renewal_key,verify','id_token,recognition,renewal_key,verify','id_token,remember,renewal_key,verify','id_token,recognition,remember,renewal_key,verify']);if(!d)return failure(400,'invalid_request');
+    if((d.recognition!==undefined&&(typeof d.recognition!=='string'||d.recognition.length>200))||(d.remember!==undefined&&typeof d.remember!=='boolean')||(d.verify!==undefined&&d.verify!==true))return failure(400,'invalid_request');
+    const r=await google.complete({idToken:d.id_token,renewalKey:d.renewal_key,recognition:d.recognition,remember:d.remember,verify:d.verify===true});
     if(r.status==='ok')return json({device_id:r.device.deviceId,access:r.device.access,access_expires_at:r.device.accessExpiresAt,...(r.device.enrollGrant?{enroll_grant:r.device.enrollGrant}:{}),...(r.device.recognition?{recognition:r.device.recognition}:{})},200,{'Cache-Control':'no-store'});
     if(r.status==='continue_required')return json({status:'continue_required',kind:'link',continuation:r.continuation.token,email:r.continuation.email,expires_at:r.continuation.expiresAt},200,{'Cache-Control':'no-store'});
+    if(r.status==='verification_required')return json({status:'verification_required',pending:r.pending.token,expires_at:r.pending.expiresAt},200,{'Cache-Control':'no-store'});
     return r.status==='browser_required'?failure(409,'browser_required'):r.status==='unavailable'?failure(503,'unavailable'):failure(401,'invalid_grant');
+   }
+   if(p==='/auth/native/google/verify/status'||p==='/auth/native/google/verify/complete'||p==='/auth/native/google/verify/wait-ticket'){
+    // Protected owner on a new install: the pending made by google/complete is read and, once a signed-in client approved by number, completed here.
+    if(!google?.configured||typeof google.verifyStatus!=='function')return failure(503,'unavailable');
+    const status=p.endsWith('/status')||p.endsWith('/wait-ticket'),d=await jsonBody(request,status?['pending,renewal_key']:['pending,renewal_key','pending,recognition,renewal_key'],4096);
+    if(!d||typeof d.pending!=='string'||d.pending.length>200||typeof d.renewal_key!=='string'||!d.renewal_key||d.renewal_key.length>512||!await importRenewalKey(d.renewal_key)||(d.recognition!==undefined&&(typeof d.recognition!=='string'||d.recognition.length>200)))return failure(400,'invalid_request');
+    if(p.endsWith('/wait-ticket')){if(typeof connect!=='function'||typeof google.verifyWaitTicket!=='function')return failure(404,'not_found');const t=await google.verifyWaitTicket({token:d.pending,renewalKey:d.renewal_key});return t?json({ticket:t.ticket,expires_at:t.expiresAt,close_at:t.closeAt,server_time:t.serverTime},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');}
+    if(status){const r=await google.verifyStatus({token:d.pending,renewalKey:d.renewal_key});return json(r,200,{'Cache-Control':'no-store'});}
+    const r=await google.verifyComplete({token:d.pending,renewalKey:d.renewal_key,recognition:d.recognition});
+    if(r.status==='existing')return json({device_id:r.deviceId,outcome:'existing'},200,{'Cache-Control':'no-store'});
+    return r.status==='ok'?json({device_id:r.device.deviceId,access:r.device.access,access_expires_at:r.device.accessExpiresAt,...(r.device.enrollGrant?{enroll_grant:r.device.enrollGrant}:{}),...(r.device.recognition?{recognition:r.device.recognition}:{})},200,{'Cache-Control':'no-store'}):r.status==='waiting'?failure(409,'waiting'):failure(401,'invalid_grant');
    }
    if(p==='/auth/native/google/continue/begin'||p==='/auth/native/google/continue/finish'){
     // Existing-account Google link: passkey step-up for the OWNER, bound to the continuation made by google/complete for this install's key.

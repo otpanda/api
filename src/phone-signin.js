@@ -30,7 +30,7 @@
 // read; a changed nonce or verifier is refused without spending anything.
 import {generateAccessToken,parseAccessToken,digestSecret,digestToHex,base64urlEncode,base64urlDecode} from './tokens.js';
 import {hashText} from './sessions.js';
-import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA,SESSION_METHOD_JOIN_DELEGATED as MJD,SESSION_METHOD_ACTIVE_DELEGATED as MAD} from './session-method.js';
+import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA,SESSION_METHOD_JOIN_DELEGATED as MJD,SESSION_METHOD_ACTIVE_DELEGATED as MAD,delegationLineageActive} from './session-method.js';
 import {importDevicePublicKey,verifyDeviceKeyProof} from './device-key-proof.js';
 import {pkceChallenge} from './browser-exchanges.js';
 export const WAIT_TICKET_TTL=30_000,WAIT_SOCKET_MAX=300_000,MAX_WAIT_TICKETS=4;
@@ -59,11 +59,11 @@ export class PhoneSigninService{
    return await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},await importDevicePublicKey(JSON.parse(jwk)),Uint8Array.from(bytes),message(purpose,requestId,at));
   }catch{return false;}
  }
- async begin({requestKeyJwk,challenge}){
+ async begin({requestKeyJwk,challenge,instant=false}){
   try{await importDevicePublicKey(requestKeyJwk);}catch{return undefined;}
   if(typeof challenge!=='string'||!CH.test(challenge))return undefined;
   const now=this.now(),requestId=generateAccessToken().tokenId,rendezvous=generateAccessToken();
-  const r=await this.db.prepare(`INSERT INTO phone_signin_requests(request_id,request_key_jwk,pkce_challenge,rendezvous_digest,status,created_at,expires_at) SELECT ?1,?2,?3,?4,'pending',?5,?6 WHERE (SELECT count(*) FROM phone_signin_requests WHERE status='pending' AND bound_owner_id IS NULL AND expires_at>?5)<${MAX_UNBOUND}`).bind(requestId,JSON.stringify(requestKeyJwk),challenge,digestToHex(await digestSecret(rendezvous.secret)),now,now+REQUEST_TTL).run();
+  const r=await this.db.prepare(`INSERT INTO phone_signin_requests(request_id,request_key_jwk,pkce_challenge,rendezvous_digest,status,created_at,expires_at,instant) SELECT ?1,?2,?3,?4,'pending',?5,?6,?7 WHERE (SELECT count(*) FROM phone_signin_requests WHERE status='pending' AND bound_owner_id IS NULL AND expires_at>?5)<${MAX_UNBOUND}`).bind(requestId,JSON.stringify(requestKeyJwk),challenge,digestToHex(await digestSecret(rendezvous.secret)),now,now+REQUEST_TTL,instant===true?1:0).run();
   return r.meta.changes===1?{requestId,rendezvous:rendezvous.token,expiresAt:now+REQUEST_TTL,serverNow:now}:undefined;
  }
  // Read-only ticket state for the requester: request-key possession required,
@@ -71,9 +71,9 @@ export class PhoneSigninService{
  async status({requestId,at,signature}){
   if(typeof requestId!=='string'||!ID.test(requestId))return undefined;
   const now=this.now();
-  const row=await this.db.prepare('SELECT status,expires_at,request_key_jwk FROM phone_signin_requests WHERE request_id=?1').bind(requestId).first();
+  const row=await this.db.prepare('SELECT status,expires_at,request_key_jwk,instant FROM phone_signin_requests WHERE request_id=?1').bind(requestId).first();
   if(!row||!(await this.#verifyRequester({jwk:row.request_key_jwk,purpose:'status',requestId,at,signature,now})))return undefined;
-  return {status:row.status!=='denied'&&row.expires_at<=now?'expired':row.status,expiresAt:row.expires_at};
+  return {status:row.status!=='denied'&&row.expires_at<=now?'expired':row.status,expiresAt:row.expires_at,instant:row.instant===1};
  }
  // Seamless resume of the shown number after a requester reload: only the
  // request-key holder, only while the request is pending AND attached (the
@@ -156,6 +156,12 @@ async waitTicket({requestId,at,signature}){
  // server numbers, the correct one digest-stored and sealed for the requester
  // channel, the shuffled choice set returned ONLY to this approver. A wrong or
  // spent token changes 0 rows.
+ // True for an instant-QR request, false for a legacy number request, undefined when unknown.
+ async requestMode({requestId}){
+  if(typeof requestId!=='string'||!ID.test(requestId))return undefined;
+  const r=await this.db.prepare('SELECT instant FROM phone_signin_requests WHERE request_id=?1').bind(requestId).first();
+  return r?r.instant===1:undefined;
+ }
  async scan({user,requestId,rendezvous}){
   if(!user||typeof user.ownerId!=='string'||typeof user.deviceId!=='string'||!Number.isSafeInteger(user.generation))return undefined;
   if(typeof requestId!=='string'||!ID.test(requestId)||typeof rendezvous!=='string')return undefined;
@@ -168,10 +174,35 @@ async waitTicket({requestId,at,signature}){
   for(let i=choices.length-1;i>0;i--){const j=crypto.getRandomValues(new Uint32Array(1))[0]%(i+1);[choices[i],choices[j]]=[choices[j],choices[i]];}
   const sealed=JSON.stringify(await cipher.encrypt(correct,numberContext(requestId,row.created_at,row.expires_at)));
   const sealedChoices=JSON.stringify(await cipher.encrypt(JSON.stringify(choices),{...numberContext(requestId,row.created_at,row.expires_at),serviceId:'phone-signin-choices-v1'}));
-  const r=await this.db.prepare(`UPDATE phone_signin_requests SET bound_owner_id=?2,bound_device_id=?3,bound_at=?4,rendezvous_digest=NULL,number_digest=?7,sealed_number=?8,sealed_choices=?9 WHERE request_id=?1 AND status='pending' AND expires_at>?4 AND rendezvous_digest=?6 AND bound_owner_id IS NULL AND (SELECT count(*) FROM phone_signin_requests q WHERE q.bound_owner_id=?2 AND q.status='pending' AND q.expires_at>?4)<${MAX_BOUND_PER_OWNER} AND EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?3 AND d.owner_id=?2 AND d.generation=?5 AND d.revoked_at IS NULL AND d.created_at<=?4 AND d.expires_at>?4 AND ${MA} AND s.generation=d.generation)`).bind(requestId,user.ownerId,user.deviceId,now,user.generation,digestToHex(await digestSecret(parsed.secret)),await hashText(correct),sealed,sealedChoices).run();
+  const r=await this.db.prepare(`UPDATE phone_signin_requests SET bound_owner_id=?2,bound_device_id=?3,bound_at=?4,rendezvous_digest=NULL,number_digest=?7,sealed_number=?8,sealed_choices=?9 WHERE request_id=?1 AND instant=0 AND status='pending' AND expires_at>?4 AND rendezvous_digest=?6 AND bound_owner_id IS NULL AND (SELECT count(*) FROM phone_signin_requests q WHERE q.bound_owner_id=?2 AND q.status='pending' AND q.expires_at>?4)<${MAX_BOUND_PER_OWNER} AND EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?3 AND d.owner_id=?2 AND d.generation=?5 AND d.revoked_at IS NULL AND d.created_at<=?4 AND d.expires_at>?4 AND ${MA} AND s.generation=d.generation)`).bind(requestId,user.ownerId,user.deviceId,now,user.generation,digestToHex(await digestSecret(parsed.secret)),await hashText(correct),sealed,sealedChoices).run();
   if(r.meta.changes!==1)return undefined;
   await this.#notify({v:1,type:'bound',ownerId:user.ownerId,requestId});
   return {status:'bound',choices};
+ }
+ // INSTANT QR sign-in. The signed-in approver scanning the requester's QR IS the approval:
+ // no number and no second proof. One guarded batch binds the request, approves it and
+ // writes the typed lineage (the approver's own verified passkey or provider lineage) or changes nothing.
+ // Same approver gate as scan/decide: a live, direct (non-delegated) session at the current
+ // generation, so a phone-delegated session can never approve another sign-in. The rendezvous
+ // digest is consumed in the same write (single use, replay changes 0 rows). Approval cannot be
+ // undone by the requester, and the child lives and dies by that underlying method (not by the scanning device's logout), and
+ // with any generation bump (sign out everywhere).
+ async scanApprove({user,requestId,rendezvous}){
+  if(!user||typeof user.ownerId!=='string'||typeof user.deviceId!=='string'||!Number.isSafeInteger(user.generation))return undefined;
+  if(typeof requestId!=='string'||!ID.test(requestId)||typeof rendezvous!=='string')return undefined;
+  const parsed=parseAccessToken(rendezvous);if(!parsed)return undefined;
+  const now=this.now(),delegationId=generateAccessToken().tokenId,digest=digestToHex(await digestSecret(parsed.secret));
+  let results;
+  try{
+   results=await this.db.batch([
+    this.db.prepare(`UPDATE phone_signin_requests SET status='approved',bound_owner_id=?2,bound_device_id=?3,bound_at=?4,approver_device_id=?3,decided_at=?4,rendezvous_digest=NULL WHERE request_id=?1 AND instant=1 AND status='pending' AND expires_at>?4 AND rendezvous_digest=?6 AND bound_owner_id IS NULL AND EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?3 AND d.owner_id=?2 AND d.generation=?5 AND d.revoked_at IS NULL AND d.created_at<=?4 AND d.expires_at>?4 AND ${MA} AND s.generation=d.generation)`).bind(requestId,user.ownerId,user.deviceId,now,user.generation,digest),
+    this.db.prepare(`INSERT INTO phone_signin_delegations(delegation_id,request_id,owner_id,generation,approving_kind,approving_credential_id,approving_identity_id,created_at) SELECT ?2,?1,?3,?4,CASE WHEN d.credential_id IS NOT NULL THEN 'passkey' ELSE 'provider' END,d.credential_id,d.provider_identity_id,?6 FROM device_sessions d ${MJ} WHERE d.device_id=?5 AND d.owner_id=?3 AND d.generation=?4 AND d.revoked_at IS NULL AND ${MA} AND ((d.credential_id IS NULL)<>(d.provider_identity_id IS NULL)) AND EXISTS(SELECT 1 FROM phone_signin_requests r WHERE r.request_id=?1 AND r.status='approved' AND r.decided_at=?6 AND r.approver_device_id=?5 AND r.bound_owner_id=?3 AND r.number_digest IS NULL AND r.instant=1)`).bind(requestId,delegationId,user.ownerId,user.generation,user.deviceId,now),
+    this.db.prepare(`INSERT INTO tx_assert SELECT CASE WHEN EXISTS(SELECT 1 FROM phone_signin_requests r WHERE r.request_id=?1 AND r.status='approved' AND r.decided_at=?2) AND EXISTS(SELECT 1 FROM phone_signin_delegations g WHERE g.request_id=?1 AND g.delegation_id=?3) THEN 1 ELSE 0 END`).bind(requestId,now,delegationId),
+   ]);
+  }catch{return undefined;}
+  if(results[1].meta.changes!==1)return undefined;
+  await this.#notify({v:1,type:'decided',ownerId:user.ownerId,requestId,status:'approved'});
+  return {status:'approved',delegationId};
  }
  // Bound-approver pending discovery, content-free: the request ids this
  // approver device has bound and not yet decided, with their deadlines only.
@@ -278,7 +309,7 @@ async waitTicket({requestId,at,signature}){
   const envelope=JSON.stringify(await cipher.encrypt(JSON.stringify(outcome),sealContext(requestId,now,row.expires_at)));
   const stmts=[
    this.db.prepare(`UPDATE phone_signin_requests SET claim_nonce=?3,claimed_at=?2,sealed_grant=?4 WHERE request_id=?1 AND status='approved' AND claimed_at IS NULL AND expires_at>?2`).bind(requestId,now,claimNonce,envelope),
-   this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,delegation_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?2,g.owner_id,g.delegation_id,g.generation,?5,?3,?3,?4 FROM phone_signin_delegations g JOIN account_security s ON s.owner_id=g.owner_id WHERE g.request_id=?1 AND g.revoked_at IS NULL AND s.generation=g.generation AND (SELECT count(*) FROM device_sessions WHERE owner_id=g.owner_id AND revoked_at IS NULL AND expires_at>?3)<${MAX_DEVICES} AND EXISTS(SELECT 1 FROM phone_signin_requests r WHERE r.request_id=?1 AND r.claim_nonce=?6)`).bind(requestId,dev,now,now+IDLE,kind,claimNonce),
+   this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,delegation_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?2,g.owner_id,g.delegation_id,g.generation,?5,?3,?3,?4 FROM phone_signin_delegations g JOIN account_security s ON s.owner_id=g.owner_id WHERE g.request_id=?1 AND g.revoked_at IS NULL AND s.generation=g.generation AND ${delegationLineageActive('g')} AND (SELECT count(*) FROM device_sessions WHERE owner_id=g.owner_id AND revoked_at IS NULL AND expires_at>?3)<${MAX_DEVICES} AND EXISTS(SELECT 1 FROM phone_signin_requests r WHERE r.request_id=?1 AND r.claim_nonce=?6)`).bind(requestId,dev,now,now+IDLE,kind,claimNonce),
   ];
   if(exchange)stmts.push(
    this.db.prepare('INSERT INTO browser_exchanges (exchange_id,secret_digest,device_id,challenge,redirect_uri,created_at,expires_at) SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?3)').bind(exchange.tokenId,digestToHex(await digestSecret(exchange.secret)),dev,row.pkce_challenge,WEB_CALLBACK,now,row.expires_at));
