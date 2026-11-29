@@ -60,9 +60,12 @@ test('native first-passkey: Google-only android device with its grant registers 
  const f=await firstFixture(),a=authenticator();
  assert.equal((await call(f.http,F+'begin',{},{auth:f.dev.access})).status,403,'no grant');
  const b=await call(f.http,F+'begin',{},{auth:f.dev.access,grant:f.grant});assert.equal(b.status,200);const c=await b.json();
- assert.equal((await call(f.http,F+'finish',{token:c.token,response:a.registration({origin:'https://evil.test',expected:c.options.challenge})},{auth:f.dev.access,grant:f.grant})).status,403,'wrong origin consumes the grant');
+ assert.equal((await call(f.http,F+'finish',{token:c.token,response:a.registration({origin:'https://evil.test',expected:c.options.challenge})},{auth:f.dev.access,grant:f.grant})).status,403,'wrong origin burns the ceremony but not the grant');
  assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM passkey_credentials').get().n,0);
- assert.equal((await call(f.http,F+'begin',{},{auth:f.dev.access,grant:f.grant})).status,403,'grant is single use');
+ const b2=await call(f.http,F+'begin',{},{auth:f.dev.access,grant:f.grant});assert.equal(b2.status,200,'grant survives a failed commit (in-place claim)');
+ const c2=await b2.json();
+ assert.equal((await call(f.http,F+'finish',{token:c2.token,response:a.registration({origin:ORIGIN,expected:c2.options.challenge})},{auth:f.dev.access,grant:f.grant})).status,200,'retry with the same grant enrolls');
+ assert.equal((await call(f.http,F+'begin',{},{auth:f.dev.access,grant:f.grant})).status,403,'grant is consumed by the committed finish');
 });
 test('native first-passkey happy path and boundary',async()=>{
  const f=await firstFixture(),a=authenticator(),c=await (await call(f.http,F+'begin',{},{auth:f.dev.access,grant:f.grant})).json(),resp=a.registration({origin:ORIGIN,expected:c.options.challenge});
@@ -70,7 +73,7 @@ test('native first-passkey happy path and boundary',async()=>{
  assert.equal((await call(f.http,F+'finish',{token:c.token,response:resp},{auth:f.dev.access,grant:f.grant,origin:'https://evil.test'})).status,403);
  const r=await call(f.http,F+'finish',{token:c.token,response:resp},{auth:f.dev.access,grant:f.grant});assert.equal(r.status,200);assert.deepEqual(await r.json(),{status:'registered'});
  assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM passkey_credentials WHERE revoked_at IS NULL').get().n,1);
- assert.equal((await call(f.http,F+'finish',{token:c.token,response:resp},{auth:f.dev.access,grant:f.grant})).status,403,'replay');
+ const replay=await call(f.http,F+'finish',{token:c.token,response:resp},{auth:f.dev.access,grant:f.grant});assert.equal(replay.status,200,'exact replay settles from the receipt');assert.deepEqual(await replay.json(),{status:'registered'});
  const off=await firstFixture(false);assert.equal((await call(off.http,F+'begin',{},{auth:off.dev.access,grant:off.grant})).status,403,'native flag off');
 });
 test('regression: managed (web+android) service still completes the WEB flow with the web origin, and kinds/devices cannot cross ceremonies',async()=>{
