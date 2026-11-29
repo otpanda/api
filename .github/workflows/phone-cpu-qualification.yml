@@ -86,6 +86,7 @@ jobs:
           wait "$tailpid" || true
           tailpid=''
           node qualification/phone/check.mjs | tee qualification/phone/cpu-summary.json
+            qualification/phone/cpu-diagnostics.json
       - name: Confirm no scratch resources remain
         if: always()
         env:
@@ -99,6 +100,7 @@ jobs:
           path: |
             qualification/phone/phone-result.json
             qualification/phone/cpu-summary.json
+            qualification/phone/cpu-diagnostics.json
             qualification/phone/tail.jsonl
             qualification/phone/tail-errors.txt
           retention-days: 2

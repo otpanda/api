@@ -4,3 +4,4 @@ database-create.txt
 tail*
 *-result.json
 cpu-summary.json
+cpu-diagnostics.json

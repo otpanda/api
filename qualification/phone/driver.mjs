@@ -19,7 +19,7 @@ async function call(kind,method,path,{body,bearer,expect}={}){
  const r={kind,status:res.status,requestId:res.headers.get('x-qual-request-id'),isolateId:res.headers.get('x-qual-isolate-id'),requestOrdinal:Number(res.headers.get('x-qual-ordinal')),wallMs:Number(res.headers.get('x-qual-wall-ms'))};
  results.push(r);console.log(JSON.stringify(r));
  if(expect!==undefined)assert.equal(res.status,expect,kind+' unexpected HTTP '+res.status+' '+text.slice(0,120));
- await pause(600);return data;
+ await pause(2000);return data;
 }
 const ecKey=async()=>{const pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);return {pair,jwk:(({kty,crv,x,y})=>({kty,crv,x,y}))(await crypto.subtle.exportKey('jwk',pair.publicKey)),raw:b64(await crypto.subtle.exportKey('raw',pair.publicKey))};};
 const sig=async(k,bytes)=>b64(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},k.pair.privateKey,bytes));
