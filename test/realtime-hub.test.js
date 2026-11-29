@@ -37,7 +37,7 @@ test('hubDeliver and hubConnect address the per-account object and pass only the
  const calls=[];const ns={idFromName:n=>'id:'+n,get:id=>({fetch:async(url,init)=>{calls.push([id,String(url instanceof Request?url.url:url),url instanceof Request?Object.fromEntries(url.headers):init]);return new Response(null,{status:204});}})};
  assert.equal(await hubDeliver(ns)('acct1',{v:1,t:'changed'}),true);assert.equal(calls[0][0],'id:acct1');assert.equal(calls[0][1],'https://hub/notify');
  await hubConnect(ns,{ownerId:'acct1',deviceId:'dev_abcdefgh',closeAt:NOW+1},new Request('https://x/auth/realtime',{headers:{upgrade:'websocket',authorization:'Bearer secret',cookie:'c=1','sec-websocket-protocol':'otpanda.v1, rt1.x'}}));
- const h=calls[1][2];assert.equal(h['x-hub-device'],'dev_abcdefgh');assert.equal(h['x-hub-close-at'],String(NOW+1));assert.equal(h.authorization,undefined);assert.equal(h.cookie,undefined);assert.equal(h['sec-websocket-protocol'],undefined,'the ticket is never forwarded');
+ const h=calls[1][2];assert.equal(h['x-hub-device'],'dev_abcdefgh');assert.equal(h['x-hub-close-at'],String(NOW+1));assert.equal(h.authorization,undefined);assert.equal(h.cookie,undefined);assert.equal(h['sec-websocket-protocol'],'otpanda.v1','only fixed public protocol, never the ticket, is forwarded');
  const bad={idFromName:n=>n,get:()=>({fetch:async()=>new Response(null,{status:500})})};assert.equal(await hubDeliver(bad)('a',{}),false);});
 
 test('closed-but-still-listed sockets never re-arm the alarm in the past; with nothing left the alarm is cleared',async()=>{

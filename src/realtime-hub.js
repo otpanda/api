@@ -61,5 +61,5 @@ export function hubDeliver(namespace){
  };
 }
 export function hubConnect(namespace,{ownerId,deviceId,closeAt},request){
- return namespace.get(namespace.idFromName(ownerId)).fetch(new Request('https://hub/connect',{method:'GET',headers:{upgrade:request.headers.get('upgrade'),'x-hub-device':deviceId,'x-hub-close-at':String(closeAt)}}));
+ return namespace.get(namespace.idFromName(ownerId)).fetch(new Request('https://hub/connect',{method:'GET',headers:{upgrade:request.headers.get('upgrade'),'sec-websocket-protocol':'otpanda.v1','x-hub-device':deviceId,'x-hub-close-at':String(closeAt)}}));
 }

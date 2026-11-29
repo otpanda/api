@@ -6,7 +6,7 @@ import {createDeviceSessionAuth} from './device-session-auth.js';
 import {parseTotpUri} from './totp-uri.js';
 import {decodeBase32} from './totp.js';
 import {base64urlEncode} from './tokens.js';
-import {SESSION_METHOD_JOIN,SESSION_METHOD_ACTIVE} from './session-method.js';
+import {SESSION_METHOD_JOIN_DELEGATED as SESSION_METHOD_JOIN,SESSION_METHOD_ACTIVE_DELEGATED as SESSION_METHOD_ACTIVE} from './session-method.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',PATH='/v1/manage/totp';
 // Owner-asserted, untrusted client-catalogue identity (the public catalogue's domain ID). Syntax only: the server has no catalogue and never writes it to services, routes, host or icon.
 const CATALOG_ID=/^[a-z0-9][a-z0-9._-]{0,127}$/;

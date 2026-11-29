@@ -5,6 +5,17 @@
 // Fragments assume aliases d (device_sessions) and bind no parameters.
 export const SESSION_METHOD_JOIN='LEFT JOIN passkey_credentials p ON p.credential_id=d.credential_id LEFT JOIN provider_identities g ON g.identity_id=d.provider_identity_id';
 export const SESSION_METHOD_ACTIVE='((d.credential_id IS NOT NULL AND p.credential_id IS NOT NULL AND p.revoked_at IS NULL AND p.owner_id=d.owner_id) OR (d.provider_identity_id IS NOT NULL AND g.identity_id IS NOT NULL AND g.revoked_at IS NULL AND g.owner_id=d.owner_id))';
+// Delegated-method family (phone-approved sign-in, 0075). A session minted by
+// phone approval proves its method through a live phone_signin_delegations row
+// (alias q) whose typed approving credential is still active at READ time:
+// same read-time revocation rule MA applies to the passkey/provider arms.
+// Column-only predicates: zero '?' binds, one outer parenthesis pair, so every
+// consumer's positional binds and AND-composition are unchanged. Only
+// session-VALIDITY readers use this pair; approver, mint, step-up, recovery and
+// enrollment guards keep the two-arm pair above, so a delegated session never
+// qualifies authority for other devices.
+export const SESSION_METHOD_JOIN_DELEGATED=SESSION_METHOD_JOIN+' LEFT JOIN phone_signin_delegations q ON q.delegation_id=d.delegation_id';
+export const SESSION_METHOD_ACTIVE_DELEGATED='('+SESSION_METHOD_ACTIVE+' OR (d.delegation_id IS NOT NULL AND q.delegation_id IS NOT NULL AND q.owner_id=d.owner_id AND q.generation=d.generation AND q.revoked_at IS NULL AND ((q.approving_kind=\'passkey\' AND EXISTS(SELECT 1 FROM passkey_credentials a WHERE a.credential_id=q.approving_credential_id AND a.owner_id=q.owner_id AND a.revoked_at IS NULL)) OR (q.approving_kind=\'device-key\' AND EXISTS(SELECT 1 FROM durable_device_keys k WHERE k.key_id=q.approving_key_id AND k.owner_id=q.owner_id AND k.generation=q.generation AND k.revoked_at IS NULL)))))';
 // Proof method at issue time. Existing proofs without authMethod are passkeys.
 // A Google proof carries no credential. Mixed or partial proofs are rejected.
 export function proofMethod(proof){

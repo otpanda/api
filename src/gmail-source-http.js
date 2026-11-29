@@ -1,7 +1,7 @@
 // Owner source management. Kept unmounted until the ingest policy is ready.
 import {createDeviceSessionAuth} from './device-session-auth.js';
 import {PasskeyService} from './passkey-service.js';
-import {SESSION_METHOD_JOIN,SESSION_METHOD_ACTIVE} from './session-method.js';
+import {SESSION_METHOD_JOIN_DELEGATED as SESSION_METHOD_JOIN,SESSION_METHOD_ACTIVE_DELEGATED as SESSION_METHOD_ACTIVE} from './session-method.js';
 import {readCookie,json} from './sessions.js';
 import {REFRESH_COOKIE} from './browser-session-http.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io';

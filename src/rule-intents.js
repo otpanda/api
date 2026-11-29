@@ -4,7 +4,7 @@ import {readers,automations,pinnedAudience} from './action-audience.js';
 // and the signed action carries the future recipient/automation counts. The row version the owner was shown is held server-side (subject_json) and pinned inside the guarded write batch.
 // Never creates a rule from sender alone, never touches a code, never back-fills history.
 import {hashText} from './sessions.js';
-import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA} from './session-method.js';
+import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
 import {DurableDeviceKeys} from './durable-device-keys.js';
 import {parseAccessToken} from './tokens.js';
 import {normalizeEmail,normalizePhone,normalizePhrase} from './service-metadata.js';

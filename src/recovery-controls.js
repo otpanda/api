@@ -5,7 +5,7 @@ import {providerName} from './passkey-providers.js';
 // equal; nothing inspects sync or backup type.
 import {hashText} from './sessions.js';
 import {generateAccessToken,digestSecret,digestToHex} from './tokens.js';
-import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA} from './session-method.js';
+import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA,SESSION_METHOD_JOIN_DELEGATED as MJD,SESSION_METHOD_ACTIVE_DELEGATED as MAD} from './session-method.js';
 export const PROOF_TTL=120_000,DELAY_MS=604_800_000,CHANGE_TTL=10*60_000,MAX_CHANGES=5;
 export const KINDS=['email-escape-on','email-escape-off','passkey-revoke','session-revoke'];
 // Passkey step-up only. Deliberately NOT in KINDS: the enrolled-client approval path (createChange/consumeChange) must never apply it.
@@ -42,7 +42,7 @@ export class RecoveryControls {
   if(needsTarget!==(typeof target==='string')||(needsTarget&&!ID.test(target)))return;
   if(kind==='email-escape-on'&&(warningAccepted!==true||await this.db.prepare('SELECT 1 x FROM new_device_verification WHERE owner_id=?1').bind(ownerId).first()))return;
   const now=this.clock(),id=generateAccessToken().tokenId;
-  const r=await this.db.prepare(`INSERT INTO recovery_changes(change_id,owner_id,generation,kind,target,requester_device_id,created_at,expires_at) SELECT ?1,?2,?3,?4,?5,?6,?7,?8 WHERE EXISTS(SELECT 1 FROM device_sessions d ${MJ} WHERE d.device_id=?6 AND d.owner_id=?2 AND d.generation=?3 AND d.revoked_at IS NULL AND d.created_at<=?7 AND d.expires_at>?7 AND ${MA}) AND (SELECT count(*) FROM recovery_changes WHERE owner_id=?2 AND consumed_at IS NULL AND expires_at>?7)<${MAX_CHANGES}`).bind(id,ownerId,generation,kind,target??null,deviceId,now,now+CHANGE_TTL).run();
+  const r=await this.db.prepare(`INSERT INTO recovery_changes(change_id,owner_id,generation,kind,target,requester_device_id,created_at,expires_at) SELECT ?1,?2,?3,?4,?5,?6,?7,?8 WHERE EXISTS(SELECT 1 FROM device_sessions d ${MJD} WHERE d.device_id=?6 AND d.owner_id=?2 AND d.generation=?3 AND d.revoked_at IS NULL AND d.created_at<=?7 AND d.expires_at>?7 AND ${MAD}) AND (SELECT count(*) FROM recovery_changes WHERE owner_id=?2 AND consumed_at IS NULL AND expires_at>?7)<${MAX_CHANGES}`).bind(id,ownerId,generation,kind,target??null,deviceId,now,now+CHANGE_TTL).run();
   return r.meta.changes===1?{changeId:id,expiresAt:now+CHANGE_TTL}:undefined;
  }
  async listChanges({ownerId,deviceId,generation}){

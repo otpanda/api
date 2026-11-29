@@ -506,7 +506,7 @@ test('guard parity: whatever blocks the key INSERT also blocks the supersede, so
  }
 });
 test('key table writes are limited: no delete, no OR REPLACE, only audited UPDATE column sets (none clears revoked_at, so revocation is permanent)',async()=>{
- const {readdirSync}=await import('node:fs');const allowed=new Set(['revoked_at=?5,revoked_reason=\'superseded\'',"revoked_at=?5,revoked_reason='remote'","revoked_at=?4,revoked_reason='remote'","revoked_at=?1,revoked_reason='disabled'",'revoked_at=?1,revoked_reason=?4','last_device_id=?2','last_used_at=?2']);
+ const {readdirSync}=await import('node:fs');const allowed=new Set(["revoked_at=?1,revoked_reason='remote'",'revoked_at=?5,revoked_reason=\'superseded\'',"revoked_at=?5,revoked_reason='remote'","revoked_at=?4,revoked_reason='remote'","revoked_at=?1,revoked_reason='disabled'",'revoked_at=?1,revoked_reason=?4','last_device_id=?2','last_used_at=?2']);
  let seen=0;
  for(const n of readdirSync(new URL('../src/',import.meta.url))){
   const t=readFileSync(new URL('../src/'+n,import.meta.url),'utf8');

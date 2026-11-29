@@ -1,3 +1,5 @@
+import {PhoneSigninService} from './phone-signin.js';
+import {createPhoneSigninHttp} from './phone-signin-http.js';
 import {createLocalLockRecoveryHttp} from './local-lock-recovery-http.js';
 import {rulesMachineTriggersReady} from './rules-trigger-readiness.js';
 import {createSharingRoutesHttp} from './sharing-routes-http.js';
@@ -76,7 +78,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
  // With realtime configured every query of this isolate is counted, so a post-write drain can only spend what the request left of the
  // Free plan's 50 queries per invocation. Without realtime the database object is used untouched.
  const foreground=createForegroundDrain({db:rawDb,realtime,clock}),db=foreground.db;
- const sessions=new DeviceSessionService(db,{clock}),exchanges=new BrowserExchangeService(db,{clock,redirectUri:'https://otpanda.github.io/app/'}),passkeys=new PasskeyService(db,{clock});
+ const sessions=new DeviceSessionService(db,{clock}),exchanges=new BrowserExchangeService(db,{clock,redirectUri:'https://otpanda.github.io/app/',loadCipher:async()=>(await encrypted()).cipher}),passkeys=new PasskeyService(db,{clock});
  const login=new WebLoginHandoffService(db,{sessions,exchanges,passkeys,clock});
  // Authentication and metadata do not need code encryption. Import code keys
  // only after authorization on a key-dependent read. Cache failures as well.
@@ -146,6 +148,18 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
  // kind is validated inside this handler; a request never picks the kind by path, body or Origin.
  const desktopDeviceKey=lazyHttp(()=>createDeviceKeyHttp({db,sessions,enrollment:new GoogleDeviceEnrollment(db,{clock,kind:'desktop'}),keys:new DurableDeviceKeys(db,{clock}),clock,profile:DEVICE_KEY_PROFILES.desktop}));
  const approvals=lazyHttp(()=>createApprovalsHttp({db,sessions,approvals:new EnrolledApprovals(db,{clock,keys:new DurableDeviceKeys(db,{clock})}),clock}));
+ const phoneSignin=lazyHttp(()=>createPhoneSigninHttp({db,origin:'https://otpanda.github.io',clock,resolveUser:token=>token?sessions.authenticate(token):null,
+  // Requester wait socket rides the SAME hub namespace as account realtime,
+  // keyed per request so no account exists or is needed. Inactive without realtime.
+  connect:realtime?({requestId,closeAt},request)=>realtime.connect({ownerId:'phone-signin-wait:'+requestId,deviceId:'r-'+requestId,closeAt},request):undefined,
+  service:new PhoneSigninService(db,{clock,passkeys:managedPasskeys,durableKeys:new DurableDeviceKeys(db,{clock}),loadCipher:async()=>(await encrypted()).cipher,
+   // Content-free hub fan-out: a bind or decision pokes the approver account
+   // hub (Home pending list refetches via the bearer pending route); a
+   // decision also pokes the requester wait socket. No content crosses.
+   notify:realtime?async event=>{
+    if(event?.type==='bound'){await realtime.deliver(event.ownerId,{v:1,t:'changed'});await realtime.deliver('phone-signin-wait:'+event.requestId,{v:1,t:'changed'});}
+    else if(event?.type==='decided'){await realtime.deliver(event.ownerId,{v:1,t:'changed'});await realtime.deliver('phone-signin-wait:'+event.requestId,{v:1,t:'changed'});}
+   }:undefined})}));
  const approvalPaths=new Set(APPROVAL_PATHS);
  const deviceKeyPaths=new Set(['enroll-begin','enroll-finish','enroll-status','adopt-begin','adopt-finish'].map(p=>'/v1/manage/device-key/'+p));
  const desktopDeviceKeyPaths=new Set(['enroll-begin','enroll-finish','enroll-status','adopt-begin','adopt-finish'].map(p=>'/auth/desktop/device-key/'+p));
@@ -164,6 +178,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
    let handler;
    if(url.pathname.startsWith('/v1/manage/sharing/')||url.pathname.startsWith('/v1/manage/machine/')||url.pathname==='/v1/machine/code'||url.pathname==='/v1/machine/accounts'){handler=sharingHttp;if(!handler)return json({error:'not_found'},404);}
    else if(['/auth/extension/realtime/ticket','/auth/extension/realtime'].includes(url.pathname)){handler=realtimeExtensionHttp;if(!handler)return json({error:'not_found'},404);}
+   else if(url.pathname.startsWith('/auth/phone-signin/'))handler=phoneSignin;
    else if(url.pathname.startsWith('/auth/extension/')){handler=extensionHttp;if(!handler)return json({error:'not_found'},404);}
    else if(desktopDeviceKeyPaths.has(url.pathname))handler=desktopDeviceKey;
    else if(url.pathname.startsWith('/auth/desktop/'))handler=desktopHttp;
@@ -189,7 +204,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
    else if(url.pathname==='/v1/manage/account')handler=overview;
    else if(url.pathname==='/v1/manage/google/link/ticket')handler=googleLink;
    else if(loginPaths.has(url.pathname))handler=loginHttp;
-   else if(['/auth/restore','/auth/exchange','/auth/renew'].includes(url.pathname))handler=sessionHttp;
+   else if(['/auth/restore','/auth/exchange','/auth/renew','/auth/phone-session/logout'].includes(url.pathname))handler=sessionHttp;
    else if(url.pathname==='/auth/device/logout')handler=logoutHttp;
    else if(readPaths.has(url.pathname))handler=reads;
    else if(assignmentPaths.has(url.pathname))handler=assignment;

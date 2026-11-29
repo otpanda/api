@@ -1,0 +1,30 @@
+{
+  "name": "otpanda-phone-qual-0",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-23",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "FIXTURE_PREFIX": "synthetic-phone-qualification",
+    "DEPLOYMENT_STAGE": "auth-only",
+    "AUTH_ONLY_SIGNUP_MODE": "public",
+    "CONTEXT_RETENTION_DAYS": "30",
+    "ACTIVE_KEY_ID": "synthetic",
+    "ENCRYPTION_KEYRING": "[{\"id\":\"synthetic\",\"key\":\"CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws\"}]",
+    "TOTP_BATCH_CONFIGURATION": "{\"horizonPolicy\":{\"entryCap\":3,\"budget\":100,\"minPeriod\":20,\"maxPeriod\":86400,\"maxWindow\":600,\"minUsefulWindow\":60},\"ratePerMinute\":24,\"minRemainingMs\":1000}"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "otpanda-phone-qual-0",
+      "database_id": "00000000-0000-4000-8000-000000000000",
+      "migrations_dir": "../../migrations"
+    }
+  ],
+  "observability": {"enabled": true, "head_sampling_rate": 1},
+  "ratelimits": [
+    {"name": "IDENTITY_ADDRESS_LIMIT", "namespace_id": "9898010", "simple": {"limit": 1000, "period": 60}},
+    {"name": "IDENTITY_AUTH_GLOBAL_LIMIT", "namespace_id": "9898011", "simple": {"limit": 1000, "period": 60}},
+    {"name": "IDENTITY_READ_GLOBAL_LIMIT", "namespace_id": "9898012", "simple": {"limit": 1000, "period": 60}}
+  ]
+}

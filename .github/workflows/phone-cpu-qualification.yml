@@ -99,6 +99,7 @@ jobs:
           path: |
             qualification/phone/phone-result.json
             qualification/phone/cpu-summary.json
+            qualification/phone/cpu-diagnostics.json
             qualification/phone/tail.jsonl
             qualification/phone/tail-errors.txt
           retention-days: 2
