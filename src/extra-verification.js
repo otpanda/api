@@ -154,8 +154,6 @@ export class ExtraVerification {
  async createSettingChange({ownerId,deviceId,generation,enabled,warningAccepted}){
   if(typeof ownerId!=='string'||typeof deviceId!=='string'||!Number.isSafeInteger(generation)||typeof enabled!=='boolean')return undefined;
   if(enabled&&warningAccepted!==true)return undefined;
-  // Mutually exclusive with the email-only escape hatch; never toggled silently.
-  if(enabled&&await this.db.prepare('SELECT 1 x FROM email_recovery_optin WHERE owner_id=?1').bind(ownerId).first())return undefined;
   const now=this.now(),f=await fresh(),action=enabled?'enable-extra-verification':'disable-extra-verification';
   const r=await this.db.prepare(`INSERT INTO setting_changes(change_id,owner_id,generation,action,requester_device_id,created_at,expires_at) SELECT ?1,?2,?3,?7,?4,?5,?6 WHERE EXISTS(SELECT 1 FROM device_sessions d ${MJ} WHERE d.device_id=?4 AND d.owner_id=?2 AND d.generation=?3 AND d.revoked_at IS NULL AND d.created_at<=?5 AND d.expires_at>?5 AND ${MA}) AND (SELECT count(*) FROM setting_changes WHERE owner_id=?2 AND consumed_at IS NULL AND expires_at>?5)<${MAX_PENDING}`).bind(f.id,ownerId,generation,deviceId,now,now+PENDING_TTL,action).run();
   return r.meta.changes>=1?{changeId:f.id,expiresAt:now+PENDING_TTL}:undefined;

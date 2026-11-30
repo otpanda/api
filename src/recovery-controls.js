@@ -26,11 +26,10 @@ export class RecoveryControls {
  async status(user){
   const owner=user.ownerId,now=this.clock();
   const escape=!!await this.db.prepare('SELECT 1 x FROM email_recovery_optin WHERE owner_id=?1').bind(owner).first();
-  const protection=!!await this.db.prepare('SELECT 1 x FROM new_device_verification WHERE owner_id=?1').bind(owner).first();
   const passkeys=(await this.db.prepare('SELECT p.credential_id id,p.created_at createdAt,p.last_used_at lastUsedAt,m.aaguid,m.label FROM passkey_credentials p LEFT JOIN passkey_metadata m ON m.credential_id=p.credential_id AND m.owner_id=p.owner_id WHERE p.owner_id=?1 AND p.revoked_at IS NULL ORDER BY p.created_at LIMIT 20').bind(owner).all()).results.map(({aaguid,label,...p})=>({...p,provider:providerName(aaguid),label:label??null}));
   const sessions=(await this.db.prepare('SELECT d.device_id id,d.client_kind clientKind,d.created_at createdAt,d.last_used_at lastUsedAt,i.browser,i.os,i.name FROM device_sessions d LEFT JOIN device_session_info i ON i.device_id=d.device_id AND i.owner_id=d.owner_id WHERE d.owner_id=?1 AND d.generation=?2 AND d.revoked_at IS NULL AND d.expires_at>?3 ORDER BY d.created_at LIMIT 50').bind(owner,user.generation,now).all()).results.map(s=>({...s,browser:s.browser??null,os:s.os??null,name:s.name??null,current:s.id===user.deviceId}));
   const changes=await this.listChanges(user);
-  return{emailEscape:{enabled:escape,delayDays:DELAY_MS/86_400_000,blockedByGoogleProtection:protection},passkeys,sessions,changes};
+  return{emailEscape:{enabled:escape,delayDays:DELAY_MS/86_400_000,blockedByGoogleProtection:false},passkeys,sessions,changes};
  }
  // Client-approval path. A signed-in client asks; a DIFFERENT enrolled client
  // (other session, device key) approves the exact action with a verifier-
@@ -40,7 +39,7 @@ export class RecoveryControls {
   if(!KINDS.includes(kind)||typeof ownerId!=='string'||typeof deviceId!=='string'||!Number.isSafeInteger(generation))return;
   const needsTarget=kind==='passkey-revoke'||kind==='session-revoke';
   if(needsTarget!==(typeof target==='string')||(needsTarget&&!ID.test(target)))return;
-  if(kind==='email-escape-on'&&(warningAccepted!==true||await this.db.prepare('SELECT 1 x FROM new_device_verification WHERE owner_id=?1').bind(ownerId).first()))return;
+  if(kind==='email-escape-on'&&warningAccepted!==true)return;
   const now=this.clock(),id=generateAccessToken().tokenId;
   const r=await this.db.prepare(`INSERT INTO recovery_changes(change_id,owner_id,generation,kind,target,requester_device_id,created_at,expires_at) SELECT ?1,?2,?3,?4,?5,?6,?7,?8 WHERE EXISTS(SELECT 1 FROM device_sessions d ${MJD} WHERE d.device_id=?6 AND d.owner_id=?2 AND d.generation=?3 AND d.revoked_at IS NULL AND d.created_at<=?7 AND d.expires_at>?7 AND ${MAD}) AND (SELECT count(*) FROM recovery_changes WHERE owner_id=?2 AND consumed_at IS NULL AND expires_at>?7)<${MAX_CHANGES}`).bind(id,ownerId,generation,kind,target??null,deviceId,now,now+CHANGE_TTL).run();
   return r.meta.changes===1?{changeId:id,expiresAt:now+CHANGE_TTL}:undefined;

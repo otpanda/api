@@ -5,7 +5,7 @@ Spec: Google and passkey are the only sign-in methods. Email codes are never a s
 ## Implemented in this patch
 - `/v1/manage/recovery/{status,begin,finish}` (src/recovery-controls*.js). Every change needs a fresh passkey step-up bound to the exact action, owner, generation and device. Kinds: `email-escape-on`, `email-escape-off`, `passkey-revoke` (case 8), `session-revoke` (case 8/12, per device, no automatic wipe).
 - Delayed email-only escape hatch setting (table `email_recovery_optin`, migration 0034): off by default, seven days stored and CHECK-enforced, enable needs the lockout warning flag. It is only a setting. Nothing starts or completes a recovery.
-- Mutual exclusion with "Require extra verification for Google on new devices", enforced in SQL triggers (both directions) and in the service layer. Neither setting toggles the other.
+- Decision updated 2026-11-30: email-only recovery and extra verification may coexist. Extra verification protects normal sign-in, but control of the email inbox can still recover the account after the seven-day wait. Both settings must explain this. Migration 0081 removes only the old exclusion triggers; neither setting changes the other, and existing data is preserved.
 - Last-passkey guard in `PasskeyService.revoke`: the last passkey stays unless an active Google link remains (case 11 vs case 9). Revoking a passkey needs a different passkey as proof, so one always remains.
 
 ## Reachability (auth-only worker, main src/auth-only-worker.js)
