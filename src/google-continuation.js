@@ -3,7 +3,7 @@ import {issueHumanCode,claimHumanCode} from './human-email-code.js';
 // provider, mailbox or existing-owner proof, original browser and app PKCE.
 import {generateAccessToken,parseAccessToken,digestSecret,digestToHex} from './tokens.js';
 import {hashText,takeRateLimit} from './sessions.js';
-import {AccountIdentityService,mailboxKey,googlePictureUrl,googleDisplayName} from './account-identity.js';
+import {AccountIdentityService,mailboxKey,rateLimitMailboxKey,googlePictureUrl,googleDisplayName} from './account-identity.js';
 import {PasskeyService} from './passkey-service.js';
 const TTL=600000;
 const parse=async token=>{const p=parseAccessToken(token);return p?{id:p.tokenId,hash:digestToHex(await digestSecret(p.secret))}:undefined;};
@@ -18,7 +18,7 @@ export class GoogleContinuation {
   const envelope=await this.cipher.encrypt(JSON.stringify(data),context(r));await this.db.prepare('INSERT INTO google_continuations VALUES(?1,?2,?3,?4,?5,?6)').bind(p.id,p.hash,await hashText(binding),JSON.stringify(envelope),now,now+TTL).run();return{token:secret.token,email:identity.email,kind:link?'link-only':data.ownerId?'link':'email',expiresAt:now+TTL};
  }
  async read(token){const p=await parse(token);if(!p)return;const now=this.clock(),r=await this.db.prepare('SELECT * FROM google_continuations WHERE continuation_id=?1 AND secret_digest=?2 AND created_at<=?3 AND expires_at>?3').bind(p.id,p.hash,now).first();if(!r)return;return{r,p,data:JSON.parse(await this.cipher.decrypt(JSON.parse(r.envelope),context(r)))};}
- async sendEmail({token,clientAddress}){const q=await this.read(token);if(!this.allowEmailVerification||!q||q.data.ownerId||typeof this.deliver!=='function')return false;const now=this.clock();for(const [key,limit,windowMs] of [['google-mail:address:'+clientAddress,5,3600000],['google-mail:recipient:'+mailboxKey(q.data.identity.email),3,3600000],['google-mail:global',100,86400000]])if(!(await takeRateLimit(this.db,key,{now,limit,windowMs})).allowed)return true;
+ async sendEmail({token,clientAddress}){const q=await this.read(token);if(!this.allowEmailVerification||!q||q.data.ownerId||typeof this.deliver!=='function')return false;const now=this.clock();for(const [key,limit,windowMs] of [['google-mail:address:'+clientAddress,5,3600000],['google-mail:recipient:'+rateLimitMailboxKey(q.data.identity.email),3,3600000],['google-mail:global',100,86400000]])if(!(await takeRateLimit(this.db,key,{now,limit,windowMs})).allowed)return true;
   const proof=await this.identity.issueEmailChallenge({purpose:'signup-email',email:q.data.identity.email,ttlMs:Math.max(1,q.r.expires_at-now)});const code=await issueHumanCode(this.db,{purpose:'google',binding:token,now,expiresAt:proof.expiresAt});await this.deliver({kind:'google-email',to:q.data.identity.email,token:proof.token,code,expiresAt:proof.expiresAt});return true;}
  async beginLink(token){const q=await this.read(token);if(!q?.data.ownerId)return;return this.passkeys.begin({purpose:'step-up',ownerId:q.data.ownerId,binding:token,action:JSON.stringify(['link-google',q.data.identity.issuer,q.data.identity.subject,q.data.identity.email])});}
  async verify({token,emailProof,ceremony,response}){const q=await this.read(token);if(!q)return false;const {data}=q;

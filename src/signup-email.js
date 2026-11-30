@@ -1,6 +1,6 @@
 import {issueHumanCode} from './human-email-code.js';
 // Internal orchestration only. No provider, HTTP route, runtime mount or send.
-import {AccountIdentityService,canonicalAccountEmail,mailboxKey} from './account-identity.js';
+import {AccountIdentityService,canonicalAccountEmail,mailboxKey,rateLimitMailboxKey} from './account-identity.js';
 import {takeRateLimit,hashText} from './sessions.js';
 import {parseAccessToken,digestSecret,digestToHex} from './tokens.js';
 const TTL=10*60*1000;
@@ -21,7 +21,7 @@ export class SignupEmailService {
   // Both are consumed before branching. Address data is hashed by takeRateLimit.
   const sender=await takeRateLimit(this.db,'signup-email:address:'+clientAddress,{now,limit:5,windowMs:3600000});
   if(!sender.allowed)return accepted;
-  const recipient=await takeRateLimit(this.db,'signup-email:recipient:'+mailboxKey(email),{now,limit:3,windowMs:3600000});
+  const recipient=await takeRateLimit(this.db,'signup-email:recipient:'+rateLimitMailboxKey(email),{now,limit:3,windowMs:3600000});
   if(!recipient.allowed)return accepted;
   const global=await takeRateLimit(this.db,'signup-email:global',{now,limit:100,windowMs:86400000});
   if(!global.allowed)return accepted;

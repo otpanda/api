@@ -9,7 +9,7 @@
 // (like a PKCE verifier) bound to the code with the mailbox address.
 import {generateAccessToken,parseAccessToken,digestSecret,digestToHex} from './tokens.js';
 import {prepareHumanCode,claimHumanCode} from './human-email-code.js';
-import {canonicalAccountEmail,mailboxKey} from './account-identity.js';
+import {canonicalAccountEmail,mailboxKey,rateLimitMailboxKey} from './account-identity.js';
 import {takeRateLimit,hashText} from './sessions.js';
 import {deliverRecoveryCodeJob} from './recovery-notifier.js';
 import {verifiedRegistration} from './passkey-service.js';
@@ -31,7 +31,7 @@ export class EmailRecovery {
   if(!['request','complete'].includes(purpose)||!goodBinding(binding)||typeof clientAddress!=='string'||!clientAddress||typeof this.deliver!=='function'||typeof this.getCipher!=='function')return accepted;
   const now=this.clock();
   if(!(await takeRateLimit(this.db,'recovery-email:address:'+clientAddress,{now,limit:5,windowMs:3600000})).allowed)return accepted;
-  if(!(await takeRateLimit(this.db,'recovery-email:recipient:'+mailboxKey(email),{now,limit:3,windowMs:3600000})).allowed)return accepted;
+  if(!(await takeRateLimit(this.db,'recovery-email:recipient:'+rateLimitMailboxKey(email),{now,limit:3,windowMs:3600000})).allowed)return accepted;
   if(!(await takeRateLimit(this.db,'recovery-email:global',{now,limit:100,windowMs:86400000})).allowed)return accepted;
   // Every valid-shaped request does the same work: owner lookup, a code row, an
   // encrypted durable job row and a deferred send attempt. Unknown mailboxes and
