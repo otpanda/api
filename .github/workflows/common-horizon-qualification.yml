@@ -27,9 +27,9 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Read-only Workers account plan check
         run: node qualification/account-plan.mjs
-      - name: Fresh release Free-plan evidence and live capacity (read-only)
+      - name: Free-plan check and live capacity (read-only)
         env:
-          RELEASE_FREE_OBSERVATION: ${{ vars.RELEASE_FREE_OBSERVATION }}
+          RELEASE_PLAN: ${{ vars.RELEASE_PLAN }}
         run: node qualification/release-gate.mjs
       - name: Create isolated resources, measure and delete
         shell: bash
