@@ -37,23 +37,26 @@ test('a Google-only session, stale proof, wrong-action proof and unknown kinds c
  assert.equal(await svc.apply({user,kind:'bogus',proof:await proof(),warningAccepted:true}),undefined);assert.equal(await svc.apply({user,kind:'email-escape-on',proof:await proof(),warningAccepted:false}),undefined);assert.equal(optin(x.db).length,0);
  assert.equal((await x.call('begin',{kind:'email-escape-on',warningAccepted:true},{auth:null})).status,401);assert.equal((await x.call('begin',{kind:'email-escape-on',warningAccepted:true},{origin:'https://evil.test'})).status,403);
  assert.equal((await x.call('begin',{kind:'email-escape-on',warningAccepted:true,x:1})).status,400);assert.equal((await x.call('begin',{kind:'passkey-revoke'})).status,400);assert.equal((await x.call('begin',{kind:'session-revoke',target:'t',warningAccepted:true})).status,400);});
-test('escape hatch and Google new-device protection are mutually exclusive in both directions, no silent toggle',async()=>{const x=await setup();
+test('email-only recovery and extra verification coexist in either order without silent toggles',async()=>{const x=await setup();
  const ev=new ExtraVerification(x.db,{clock:x.clock}),proof=async action=>({purpose:'step-up',ownerId:'owner',credentialId:x.a.credential.id,generation:0,verifiedAt:NOW,actionDigest:await hashText(action)});
  assert.equal((await x.flow('email-escape-on',{extra:{warningAccepted:true}})).status,200);
- assert.equal(await ev.enable({proof:await proof('extra-verification:enable'),warningAccepted:true}),undefined);assert.equal(await ev.enabled('owner'),false);
- assert.equal(await ev.createSettingChange({...{ownerId:'owner',deviceId:x.d.deviceId,generation:0},enabled:true,warningAccepted:true}),undefined);
- assert.throws(()=>x.db.sqlite.prepare('INSERT INTO new_device_verification VALUES(?,?,?)').run('owner',NOW,0),/exclusive/);
- assert.equal(optin(x.db).length,1);
- x.db.sqlite.prepare('DELETE FROM email_recovery_optin').run();assert.ok(await ev.enable({proof:await proof('extra-verification:enable'),warningAccepted:true}));
- assert.equal((await x.flow('email-escape-on',{extra:{warningAccepted:true}})).status,403);assert.equal(optin(x.db).length,0);assert.equal(await ev.enabled('owner'),true);
- assert.throws(()=>x.db.sqlite.prepare('INSERT INTO email_recovery_optin VALUES(?,?,?,?)').run('owner',NOW,0,DELAY_MS),/exclusive/);
- const s=await (await x.call('status')).json();assert.equal(s.emailEscape.blockedByGoogleProtection,true);assert.equal(s.emailEscape.enabled,false);});
-test('client-approved enable batch is refused cleanly when the escape hatch was enabled after the request',async()=>{const x=await setup(),ev=new ExtraVerification(x.db,{clock:x.clock,localVerification:async()=>true}),u={ownerId:'owner',deviceId:x.d.deviceId,generation:0};
+ assert.ok(await ev.enable({proof:await proof('extra-verification:enable'),warningAccepted:true}));assert.equal(optin(x.db).length,1);
+ x.db.sqlite.prepare('DELETE FROM email_recovery_optin').run();
+ assert.equal((await x.flow('email-escape-on',{extra:{warningAccepted:true}})).status,200);assert.equal(await ev.enabled('owner'),true);
+ const s=await (await x.call('status')).json();assert.equal(s.emailEscape.blockedByGoogleProtection,false);assert.equal(s.emailEscape.enabled,true);
+});
+test('direct recovery passkey step-up enables email-only recovery while extra verification stays on',async()=>{
+ const x=await setup();x.db.sqlite.prepare('INSERT INTO new_device_verification VALUES(?,?,?)').run('owner',NOW,0);
+ const r=await x.flow('email-escape-on',{extra:{warningAccepted:true}});assert.equal(r.status,200);
+ assert.equal(optin(x.db).length,1);assert.equal(x.db.sqlite.prepare('SELECT count(*) n FROM new_device_verification').get().n,1);
+});
+test('client-approved extra verification survives recovery being enabled after the request',async()=>{const x=await setup(),ev=new ExtraVerification(x.db,{clock:x.clock,localVerification:async()=>true}),u={ownerId:'owner',deviceId:x.d.deviceId,generation:0};
  x.db.sqlite.prepare('UPDATE device_sessions SET browser_binding_digest=? WHERE device_id=?').run('a'.repeat(64),x.d.deviceId);const d2=await x.sessions.issue({proof:{ownerId:'owner',credentialId:x.a.credential.id,generation:0,purpose:'authenticate',verifiedAt:NOW},clientKind:'web'});x.db.sqlite.prepare('UPDATE device_sessions SET browser_binding_digest=? WHERE device_id=?').run('3'.repeat(64),d2.deviceId);const u2={ownerId:'owner',deviceId:d2.deviceId,generation:0};
  const c=await ev.createSettingChange({...u,enabled:true,warningAccepted:true});assert.ok(c);assert.ok(await ev.approveSettingChange({...u2,changeId:c.changeId}));
  x.db.sqlite.prepare('INSERT INTO email_recovery_optin VALUES(?,?,?,?)').run('owner',NOW,0,DELAY_MS);
- assert.equal(await ev.consumeSettingChange({...u,changeId:c.changeId}),undefined);assert.equal(await ev.enabled('owner'),false);
- assert.equal(x.db.sqlite.prepare('SELECT consumed_at FROM setting_changes').get().consumed_at,null);});
+ assert.deepEqual(await ev.consumeSettingChange({...u,changeId:c.changeId}),{enabled:true});assert.equal(optin(x.db).length,1);
+ assert.ok(x.db.sqlite.prepare('SELECT consumed_at FROM setting_changes').get().consumed_at);
+});
 test('lost passkey is revoked by another passkey; self-revoke and wrong-action proofs fail; revoked key cannot sign sessions',async()=>{const x=await setup();
  assert.equal((await x.flow('passkey-revoke',{target:x.a.credential.id})).status,403);assert.equal(active(x.db).length,2);
  const wrong=await x.call('begin',{kind:'passkey-revoke',target:x.a.credential.id}),c=await wrong.json();
@@ -144,7 +147,7 @@ test('client approval denies on expiry, revoked approver key, revoked approver s
  const {changeId}=await (await call('request-change',{kind:'passkey-revoke',target:x.a.credential.id},x.d.access)).json();await approve(x,dk,call,gg.access,changeId);
  assert.equal((await call('consume-change',{changeId},x.d.access)).status,409);assert.deepEqual(active(x.db),[x.a.credential.id]);
  const exclusive=await setup({lv:V}),k=await clients(exclusive);exclusive.db.sqlite.prepare('INSERT INTO new_device_verification VALUES(?,?,?)').run('owner',NOW,0);
- assert.equal((await k.call('request-change',{kind:'email-escape-on',warningAccepted:true},exclusive.d.access)).status,403);
+ assert.equal((await k.call('request-change',{kind:'email-escape-on',warningAccepted:true},exclusive.d.access)).status,200);
  assert.equal((await call('request-change',{kind:'email-escape-on'},x.d.access)).status,400);assert.equal((await call('request-change',{kind:'passkey-revoke'},x.d.access)).status,400);});
 test('FAIL CLOSED: possession-only device keys (platformVerified:false) cannot approve or authorize protected changes',async()=>{
  const x=await setup(),{gg,call}=await clients(x),dk=await deviceKey(x),rc=new RecoveryControls(x.db,{clock:x.clock});
@@ -204,6 +207,7 @@ test('email recovery completion: a NEW passkey retires every old passkey, device
  x.db.sqlite.prepare('INSERT INTO entry_tokens(token_id,token_digest,actor_id,entry_id,client_id,created_at,expires_at) VALUES(?,?,?,?,?,?,?)').run('e1',new Uint8Array(32),'owner','entry','c',NOW,NOW+9e9);
  x.db.sqlite.prepare("INSERT INTO sessions(session_id,session_digest,csrf_digest,owner_id,created_at,expires_at) VALUES('s1',?,?,'owner',?,?)").run(new Uint8Array(32),new Uint8Array(32),NOW,NOW+9e9);
  x.db.sqlite.exec('PRAGMA foreign_keys=ON');
+ x.db.sqlite.prepare('INSERT INTO new_device_verification VALUES(?,?,?)').run('owner',NOW,0);
  const g=await begin(x);assert.ok(g.grant&&g.ceremony.token);
  // nothing is retired, and no session exists, until a new passkey is registered
  assert.equal(active(x.db).length,2);assert.equal(x.db.sqlite.prepare('SELECT count(*) n FROM device_sessions WHERE revoked_at IS NULL').get().n,3);
