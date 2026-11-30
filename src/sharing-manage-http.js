@@ -1,6 +1,6 @@
 import { json, takeRateLimit } from './sessions.js';
 import { createDeviceSessionAuth } from './device-session-auth.js';
-import { mailboxKey } from './account-identity.js';
+import { mailboxKey, rateLimitMailboxKey } from './account-identity.js';
 const API = 'https://otpanda-api.abrahammurciano.workers.dev', APP = 'https://otpanda.github.io', cors = { 'Access-Control-Allow-Origin': APP, Vary: 'Origin' };
 const ID = /^[A-Za-z0-9_-]{1,128}$/, TOKEN = /^[A-Za-z0-9_-]{32,512}$/;
 const MODES = ['all', 'allow', 'deny'];
@@ -72,7 +72,7 @@ export function createSharingManageHttp({ db, access, sessions, clock = Date.now
           let key;
           try { key = mailboxKey(body.email); } catch { return reply({ error: 'invalid_request' }, 400); }
           // Bounded per owner and per addressed mailbox, applied identically on both branches.
-          for (const [k, limit] of [['share-email:owner:' + viewer.ownerId, 20], ['share-email:rcpt:' + key, 3]]) {
+          for (const [k, limit] of [['share-email:owner:' + viewer.ownerId, 20], ['share-email:rcpt:' + rateLimitMailboxKey(body.email), 3]]) {
             const r = await takeRateLimit(db, k, { now, limit, windowMs: 86400000 });
             if (!r.allowed) return reply({ error: 'rate_limited' }, 429, { 'Retry-After': String(r.retryAfter) });
           }

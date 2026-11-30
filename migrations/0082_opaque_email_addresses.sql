@@ -1,6 +1,7 @@
 -- Email addresses are opaque (#218): the mailbox key is the lowercased address. Gmail dot and plus aliases are
 -- different addresses. No account is merged or rewritten.
 -- Fails (and applies nothing) if two accounts would end up with the same key.
+DROP TABLE IF EXISTS m0082_collision_check;
 CREATE TABLE m0082_collision_check(ok INTEGER NOT NULL CHECK (ok = 0));
 INSERT INTO m0082_collision_check SELECT count(*) - count(DISTINCT lower(email)) FROM account_emails;
 DROP TABLE m0082_collision_check;
