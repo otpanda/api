@@ -1,7 +1,7 @@
 // Read-only per-release gate. The Free plan is checked by the gate itself: it reads the account
 // subscriptions (read-only) and stops on any non-free Workers/D1 plan. If the token cannot read
-// subscriptions, the static repository variable RELEASE_PLAN=workers-free (set once by the owner, no
-// sha or time expiry) is required instead. The variable holds no credentials.
+// subscriptions, the fixed RELEASE_PLAN=workers-free default in the qualification workflows' env (reviewed code,
+// no sha or time expiry) is required instead. It holds no credentials.
 // Live D1 analytics and database count are refreshed before each scratch suite.
 const A='a04834f19f0dfd5dc4eb47515d15478d',e=process.env;
 const stop=why=>{console.error('Release qualification gate closed: '+why);process.exit(1);};
