@@ -45,6 +45,11 @@ test('email-only recovery and extra verification coexist in either order without
  assert.equal((await x.flow('email-escape-on',{extra:{warningAccepted:true}})).status,200);assert.equal(await ev.enabled('owner'),true);
  const s=await (await x.call('status')).json();assert.equal(s.emailEscape.blockedByGoogleProtection,false);assert.equal(s.emailEscape.enabled,true);
 });
+test('direct recovery passkey step-up enables email-only recovery while extra verification stays on',async()=>{
+ const x=await setup();x.db.sqlite.prepare('INSERT INTO new_device_verification VALUES(?,?,?)').run('owner',NOW,0);
+ const r=await x.flow('email-escape-on',{extra:{warningAccepted:true}});assert.equal(r.status,200);
+ assert.equal(optin(x.db).length,1);assert.equal(x.db.sqlite.prepare('SELECT count(*) n FROM new_device_verification').get().n,1);
+});
 test('client-approved extra verification survives recovery being enabled after the request',async()=>{const x=await setup(),ev=new ExtraVerification(x.db,{clock:x.clock,localVerification:async()=>true}),u={ownerId:'owner',deviceId:x.d.deviceId,generation:0};
  x.db.sqlite.prepare('UPDATE device_sessions SET browser_binding_digest=? WHERE device_id=?').run('a'.repeat(64),x.d.deviceId);const d2=await x.sessions.issue({proof:{ownerId:'owner',credentialId:x.a.credential.id,generation:0,purpose:'authenticate',verifiedAt:NOW},clientKind:'web'});x.db.sqlite.prepare('UPDATE device_sessions SET browser_binding_digest=? WHERE device_id=?').run('3'.repeat(64),d2.deviceId);const u2={ownerId:'owner',deviceId:d2.deviceId,generation:0};
  const c=await ev.createSettingChange({...u,enabled:true,warningAccepted:true});assert.ok(c);assert.ok(await ev.approveSettingChange({...u2,changeId:c.changeId}));
