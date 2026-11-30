@@ -24,7 +24,8 @@ export function canonicalAccountEmail(value) {
   if (labels.length < 2 || labels.some(v => !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(v))) throw new TypeError('Supported email required');
   return value.toLowerCase();
 }
-export function mailboxKey(value){const email=canonicalAccountEmail(value),[local,domain]=email.split('@');return ['gmail.com','googlemail.com'].includes(domain)?local.split('+')[0].replaceAll('.','')+'@gmail.com':email;}
+// Addresses are opaque (#218): the key is the lowercased address. Gmail dot/plus aliases are different addresses.
+export function mailboxKey(value){return canonicalAccountEmail(value);}
 function providerIdentity(identity) {
   if (!identity || identity.issuer !== 'https://accounts.google.com' || typeof identity.subject !== 'string' || !identity.subject || identity.subject.length > 256 || /[\u0000-\u001f\u007f]/.test(identity.subject)) throw new TypeError('Validated supported provider identity required');
   return { issuer: identity.issuer, subject: identity.subject, email: canonicalAccountEmail(identity.email) };
