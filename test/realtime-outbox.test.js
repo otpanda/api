@@ -288,3 +288,20 @@ test('a failing owner is isolated like any recipient and cannot starve healthy l
   const got=new Set(s.ok.map(x=>x[0]));for(const id of ids(N))assert.ok(got.has(id),`q${q} h${h} ${id}`);
   assert.equal(w.all("SELECT attempts FROM realtime_outbox WHERE kind='account' AND account_id='owner'").length,1,'owner isolated into its own row');
   assert.equal(w.all("SELECT 1 FROM realtime_outbox WHERE kind='entry'").length,0);w.db.sqlite.close();}});
+test('0083: passkey and Google link changes emit one coalesced account hint; counter updates and aaguid-only writes emit none',()=>{
+ const w=world();w.clear();
+ const pk=id=>w.q("INSERT INTO passkey_credentials(credential_id,owner_id,public_key,counter,transports,device_type,backed_up,created_at) VALUES (?,?,x'01',0,'[]','multiDevice',1,?)",id,'owner',NOW);
+ const hint=()=>w.rows().map(r=>[r.kind,r.account_id,r.scope_id]);
+ pk('c1');assert.deepEqual(hint(),[['account','owner',null]]);pk('c2');assert.equal(w.rows().length,1,'coalesces while unclaimed');
+ w.clear();w.q('UPDATE passkey_credentials SET counter=1,revision=revision+1,last_used_at=?,backed_up=0 WHERE credential_id=?',NOW,'c1');assert.equal(w.rows().length,0,'sign-in counter update is silent');
+ w.q("INSERT INTO passkey_metadata(credential_id,owner_id,aaguid) VALUES ('c1','owner','11111111-1111-1111-1111-111111111111')");assert.equal(w.rows().length,0,'aaguid-only insert is silent');
+ w.q("UPDATE passkey_metadata SET label='Phone' WHERE credential_id='c1'");assert.deepEqual(hint(),[['account','owner',null]],'label set');
+ w.clear();w.q("UPDATE passkey_metadata SET label='Phone' WHERE credential_id='c1'");assert.equal(w.rows().length,0,'unchanged label is silent');
+ w.q("UPDATE passkey_metadata SET label='Laptop' WHERE credential_id='c1'");assert.equal(w.rows().length,1,'label change');
+ w.clear();w.q('UPDATE passkey_credentials SET revoked_at=?,revision=revision+1 WHERE credential_id=?',NOW,'c2');assert.deepEqual(hint(),[['account','owner',null]],'revoke');
+ w.clear();w.q("INSERT INTO provider_identities(identity_id,owner_id,provider,issuer,subject,email,created_at) VALUES ('g1','owner','google','https://accounts.google.com','sub','a@b.c',?)",NOW);assert.equal(w.rows().length,1,'google link');
+ w.clear();w.q("UPDATE provider_identities SET picture='https://x/p.png',display_name='A' WHERE identity_id='g1'");assert.equal(w.rows().length,1,'profile change');
+ w.clear();w.q("UPDATE provider_identities SET picture='https://x/p.png',display_name='A' WHERE identity_id='g1'");assert.equal(w.rows().length,0,'same profile is silent');
+ w.q('UPDATE provider_identities SET revoked_at=? WHERE identity_id=?',NOW,'g1');assert.deepEqual(hint(),[['account','owner',null]],'google unlink');
+ w.clear();w.q('UPDATE provider_identities SET revoked_at=? WHERE identity_id=?',NOW+1,'g1');assert.equal(w.rows().length,0,'already revoked is silent');
+ assert.ok(!Object.keys(w.all('SELECT * FROM realtime_outbox LIMIT 1')[0]??{kind:1}).some(k=>/credential|email|label/.test(k)));w.db.sqlite.close();});

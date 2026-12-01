@@ -89,7 +89,7 @@ test('Google sign-in paths are cron-only: a successful-looking 303 on them never
  for(const k of WRITERS.keys())assert.ok(!/google|callback/.test(k),k);
 });
 test('the audited writer allowlist includes every revocation and generation path, and only success statuses',()=>{
- for(const k of ['POST /v1/manage/recovery/finish','POST /v1/manage/recovery/consume-change','POST /auth/recovery/email/complete-finish','POST /auth/device/logout','GET /auth/login/complete','POST /auth/login/complete','PUT /v1/manage/organization','POST /v1/manage/assignment/finish'])assert.ok(WRITERS.has(k),k);
+ for(const k of ['POST /v1/manage/recovery/finish','POST /v1/manage/recovery/consume-change','POST /auth/recovery/email/complete-finish','POST /auth/device/logout','GET /auth/login/complete','POST /auth/login/complete','PUT /v1/manage/organization','POST /v1/manage/assignment/finish','POST /v1/manage/passkey/add/register-finish','POST /v1/manage/first-passkey/finish','POST /v1/manage/passkey/rename'])assert.ok(WRITERS.has(k),k);
  for(const [k,codes] of WRITERS)assert.ok(codes.every(c=>c>=200&&c<400),k+' only success statuses');
  for(const k of ['POST /auth/restore','POST /auth/renew','GET /v1/manage/session','POST /v1/manage/recovery/status'])assert.ok(!WRITERS.has(k),k+' never drains');
 });

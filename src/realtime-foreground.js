@@ -8,7 +8,9 @@ export const WRITERS=new Map([
  ['POST /auth/recovery/email/complete-finish',[200,204]],['POST /auth/native/recovery/email/complete-finish',[200,204]],['POST /v1/manage/recovery/consume-change',[200,204]],['PUT /v1/manage/organization',[200,204]],
  // Every writer of device_sessions.revoked_at and account_security.generation was audited: recovery/finish (session-revoke, passkey-revoke), consume-change,
  // email complete-finish (generation bump), logout, and browser login completion (retires the prior browser session).
+ ['POST /v1/manage/passkey/add/register-finish',[200]],['POST /v1/manage/first-passkey/finish',[200]],['POST /v1/manage/passkey/rename',[200]],
  ['POST /v1/manage/recovery/finish',[200,204]],['GET /auth/login/complete',[200,303]],['POST /auth/login/complete',[200,303]]]);
+// Direct passkey writers (additional passkey register-finish, first-passkey finish, rename) drain too: their 0083 triggers hint the owner's other clients.
 // Google sign-in (/auth/callback, /auth/google/continue/*, /auth/google/protection/*) also retires the prior browser session, but it runs a provider fetch and
 // extra edge calls, and no headroom is qualified for that path, so its hints are CRON-ONLY by design: the trigger still writes the outbox row.
 export const relevantWrite=(request,response)=>WRITERS.get(request.method+' '+new URL(request.url).pathname)?.includes(response.status)===true;
