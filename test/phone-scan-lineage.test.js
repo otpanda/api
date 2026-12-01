@@ -145,6 +145,9 @@ test('real hub delivery: what closes an OPEN child socket today (device revoke, 
  for(const lineage of ['provider','passkey']){
   x=await setup();const a=lineage==='passkey'?await passkeySession(x):x.approver;{const r=await instantClaim(x,a,'c'.repeat(64));await realtime(x).mint(r.child.access);}await drained(x);
   if(lineage==='passkey')x.db.sqlite.prepare('UPDATE passkey_credentials SET revoked_at=?').run(NOW);else x.db.sqlite.prepare("UPDATE provider_identities SET revoked_at=? WHERE identity_id='id-owner'").run(NOW);
-  assert.deepEqual(await drained(x),[],lineage+' revoke currently delivers no socket close (existing behavior for every session of that method)');
+  const sent=await drained(x);
+  assert.deepEqual(sent.filter(([,m])=>m.t==='close'),[],lineage+' revoke currently delivers no socket close (existing behavior for every session of that method)');
+  // Migration 0083 (#57): the revoke now sends one content-free "changed" hint so other open clients refresh.
+  assert.deepEqual(sent,[['owner',{v:1,t:'changed'}]],lineage+' revoke sends exactly one content-free account hint');
  }
 });
