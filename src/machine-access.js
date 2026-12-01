@@ -143,9 +143,9 @@ export class MachineAccess {
   }
   async listInvites(viewer, now = Date.now()) {
     const v=viewerOf(viewer),g=guardArgs(v,now);
-    const r=await this.db.prepare('SELECT invite_id AS inviteId,mode,can_delegate AS canDelegate,created_at AS createdAt,expires_at AS expiresAt FROM access_invites WHERE owner_id=?1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at>?2 AND '+guarded(2,v.kind)+' ORDER BY created_at DESC,invite_id LIMIT 20').bind(v.ownerId,now,...g).all();
+    const r=await this.db.prepare('SELECT invite_id AS inviteId,mode,can_delegate AS canDelegate,created_at AS createdAt,expires_at AS expiresAt,recipient_email IS NOT NULL AS byEmail FROM access_invites WHERE owner_id=?1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at>?2 AND '+guarded(2,v.kind)+' ORDER BY created_at DESC,invite_id LIMIT 20').bind(v.ownerId,now,...g).all();
     if(!await this.#live(v,now))return [];
-    return r.results.map(x=>({...x,canDelegate:Boolean(x.canDelegate)}));
+    return r.results.map(x=>({...x,canDelegate:Boolean(x.canDelegate),byEmail:Boolean(x.byEmail)}));
   }
   async revokeInvite(viewer, inviteId, now = Date.now()) {
     const v = viewerOf(viewer);

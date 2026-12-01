@@ -80,7 +80,7 @@ test('owner invite -> recipient accept -> read-only entries -> revoke -> refusal
     const pendingResponse=await f.call('/v1/manage/sharing/invite/list',{bearer:owner.issued.access,body:{}});
     assert.equal(pendingResponse.status,200);const pending=await pendingResponse.json();
     assert.equal(pending.invites.length,1);assert.equal(pending.invites[0].inviteId,inviteBody.inviteId);
-    assert.deepEqual(Object.keys(pending.invites[0]).sort(),['canDelegate','createdAt','expiresAt','inviteId','mode']);
+    assert.deepEqual(Object.keys(pending.invites[0]).sort(),['byEmail','canDelegate','createdAt','expiresAt','inviteId','mode']);
     assert.deepEqual(await (await f.call('/v1/manage/sharing/invite/list',{bearer:recipient.issued.access,body:{}})).json(),{invites:[]});
     assert.equal((await f.call('/v1/manage/sharing/invite/revoke',{bearer:recipient.issued.access,body:{inviteId:inviteBody.inviteId}})).status,404);
     const accept = await f.call('/v1/manage/sharing/invite/accept', { bearer: recipient.issued.access, body: { token: inviteBody.token } });
