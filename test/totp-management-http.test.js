@@ -28,3 +28,11 @@ test('real action-bound passkey ceremony required, changed details and replay de
 });
 
 test('begin with no active passkey returns distinct prerequisite before ceremony',async()=>{const f=await fixture();try{const {token,response,...input}=f.value;const h=createTotpManagementHttp({db:f.db,sessions:{authenticate:async()=>({ownerId:'owner',deviceId:'device',generation:0,clientKind:'web',expiresAt:999999})},getSeedCipher:async()=>f.cipher,clock:()=>59000});const r=await h.fetch(new Request(API+'/v1/manage/totp/begin',{method:'POST',headers:{Origin:APP,Authorization:'Bearer access','Content-Type':'application/json'},body:JSON.stringify(input)}),{clientAddress:'prereq'});assert.equal(r.status,409);assert.deepEqual(await r.json(),{error:'passkey_required'});assert.equal((await f.db.prepare('SELECT count(*) n FROM passkey_ceremonies').first()).n,0);}finally{f.db.sqlite.close();}});
+test('a signed-in session adds an account without a passkey step-up; partial proof fields and bad shapes still deny',async()=>{const f=await fixture();try{const {token,response,...input}=f.value;
+ const r=await f.run(input);assert.equal(r.status,201);const {entryId}=await r.json();assert.ok(entryId);
+ assert.equal((await f.db.prepare('SELECT count(*) n FROM entries WHERE entry_id=?1 AND owner_id=?2').bind(entryId,'owner').first()).n,1);
+ assert.equal((await f.db.prepare('SELECT count(*) n FROM totp_seeds WHERE entry_id=?1').bind(entryId).first()).n,1);
+ assert.equal((await f.run({...input,response:{}})).status,400);
+ assert.equal((await f.run({...input,extra:1})).status,400);
+ f.setActor(undefined);assert.equal((await f.run(input)).status,401);
+}finally{f.db.sqlite.close();}});
