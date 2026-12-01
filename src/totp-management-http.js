@@ -34,7 +34,7 @@ export function createTotpManagementHttp({db,sessions,getSeedCipher,clock=Date.n
    let value,secret,algorithm='SHA-1',digits=6,period=30,issuer=null;
    try{
     value=await bodyOf(request);
-    if(!value||Array.isArray(value)||![u.pathname.endsWith('/begin')?'account,label,secret':'account,label,response,secret,token',u.pathname.endsWith('/begin')?'account,catalogId,label,secret':'account,catalogId,label,response,secret,token'].includes(Object.keys(value).sort().join(','))||(Object.hasOwn(value,'catalogId')&&(typeof value.catalogId!=='string'||!CATALOG_ID.test(value.catalogId)))||typeof value.label!=='string'||!value.label.trim()||value.label.length>120||typeof value.account!=='string'||value.account.length>120||typeof value.secret!=='string'||value.secret.length>2048)throw Error();
+    if(!value||Array.isArray(value)||![u.pathname.endsWith('/begin')?'account,label,secret':'account,label,response,secret,token',u.pathname.endsWith('/begin')?'account,catalogId,label,secret':'account,catalogId,label,response,secret,token',...(u.pathname.endsWith('/begin')?[]:['account,label,secret','account,catalogId,label,secret'])].includes(Object.keys(value).sort().join(','))||(Object.hasOwn(value,'catalogId')&&(typeof value.catalogId!=='string'||!CATALOG_ID.test(value.catalogId)))||typeof value.label!=='string'||!value.label.trim()||value.label.length>120||typeof value.account!=='string'||value.account.length>120||typeof value.secret!=='string'||value.secret.length>2048)throw Error();
     if(value.secret.startsWith('otpauth:')){const p=parseTotpUri(value.secret);secret=p.secretBytes();({algorithm,digits,period}=p);issuer=typeof p.issuer==='string'&&p.issuer.trim()&&p.issuer.length<=254?p.issuer:null;}
     else secret=decodeBase32(value.secret.replaceAll(' ','').replaceAll('-',''));
     if(secret.byteLength<10||secret.byteLength>128)throw Error();
@@ -47,7 +47,9 @@ export function createTotpManagementHttp({db,sessions,getSeedCipher,clock=Date.n
     const challenge=await passkeys.begin({purpose:'step-up',ownerId:user.ownerId,binding,action});
     return challenge?reply(challenge):reply({error:'reauthenticate'},403);
    }
-   const proof=await passkeys.finishAuthentication({token:value.token,response:value.response,ownerId:user.ownerId,binding,action});
+   // Adding only adds data: a signed-in session may add an account without a passkey step-up (reading, export, sharing and deletion keep theirs). The begin/token/response form still works for older clients.
+   const direct=!Object.hasOwn(value,'token');
+   const proof=direct?{generation:user.generation}:await passkeys.finishAuthentication({token:value.token,response:value.response,ownerId:user.ownerId,binding,action});
    if(!proof||proof.generation!==user.generation){secret.fill(0);return reply({error:'reauthenticate'},403);}
    const entryId=crypto.randomUUID(),cipher=await getSeedCipher(),seedBytes=secret.byteLength;let envelope;
    try{envelope=await cipher.encrypt(JSON.stringify({secret:base64urlEncode(secret),algorithm,digits,period}),{ownerId:user.ownerId,entryId});}finally{secret.fill(0);value.secret='';}
