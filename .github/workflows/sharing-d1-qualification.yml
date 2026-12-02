@@ -1,8 +1,9 @@
 name: Sharing and machine-access remote D1 qualification
-# Reusable only, called by release.yml before the production deploy. No push or dispatch trigger. Creates a temporary synthetic D1 database and a throwaway Worker, runs the actual MachineAccess
+# Called by release.yml before the production deploy, and dispatchable by hand to prove it. Runs in the separate test Cloudflare account. Creates a temporary synthetic D1 database and a throwaway Worker, runs the actual MachineAccess
 # SQL against remote D1, then deletes both even on failure. Touches no production database or Worker.
 on:
   workflow_call:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -13,8 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: a04834f19f0dfd5dc4eb47515d15478d
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_TEST_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ff51fc5d6d33158b991f803fc5d77515
       WRANGLER_SEND_METRICS: 'false'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -71,7 +72,7 @@ jobs:
           npx wrangler deploy --config "$config"
           sleep 10
           prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/sharing/wrangler.json")).vars.FIXTURE_PREFIX)')
-          node qualification/sharing/driver.mjs "https://$name.abrahammurciano.workers.dev/$prefix"
+          node qualification/sharing/driver.mjs "https://$name.otpanda-test.workers.dev/$prefix"
       - name: Preserve synthetic results
         if: always()
         uses: actions/upload-artifact@v4

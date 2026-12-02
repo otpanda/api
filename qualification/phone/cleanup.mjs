@@ -1,6 +1,6 @@
 // Exact per-run scratch resources only. Enumerate all D1 pages and validate API envelopes before any deletion.
 const run=process.argv[2];if(!/^[0-9]+$/.test(run??''))throw Error('Run id required');
-const account='a04834f19f0dfd5dc4eb47515d15478d';
+const account=process.env.CLOUDFLARE_ACCOUNT_ID;if(!['a04834f19f0dfd5dc4eb47515d15478d','ff51fc5d6d33158b991f803fc5d77515'].includes(account))throw Error('unexpected account');
 if(process.env.CLOUDFLARE_ACCOUNT_ID!==account||!process.env.CLOUDFLARE_API_TOKEN)throw Error('Account configuration');
 const name='otpanda-phone-qual-'+run,root='https://api.cloudflare.com/client/v4/accounts/'+account;
 const headers={Authorization:'Bearer '+process.env.CLOUDFLARE_API_TOKEN};

@@ -3,13 +3,14 @@
 // subscriptions, the fixed RELEASE_PLAN=workers-free default in the qualification workflows' env (reviewed code,
 // no sha or time expiry) is required instead. It holds no credentials.
 // Live D1 analytics and database count are refreshed before each scratch suite.
-const A='a04834f19f0dfd5dc4eb47515d15478d',e=process.env;
+const PROD='a04834f19f0dfd5dc4eb47515d15478d',TEST='ff51fc5d6d33158b991f803fc5d77515',e=process.env,A=e.CLOUDFLARE_ACCOUNT_ID;
 const stop=why=>{console.error('Release qualification gate closed: '+why);process.exit(1);};
 const fake=e.CLOUDFLARE_API_TOKEN==='ci-test-fake-token';
 const now=fake&&e.GATE_TEST_NOW?Number(e.GATE_TEST_NOW):Date.now();
 const base=fake&&e.CF_API_BASE?e.CF_API_BASE:'https://api.cloudflare.com/client/v4/';
-if(e.GITHUB_EVENT_NAME!=='release'||e.GITHUB_RUN_ATTEMPT!=='1')stop('only a first-attempt published release is allowed');
-if(e.CLOUDFLARE_ACCOUNT_ID!==A||!e.CLOUDFLARE_API_TOKEN)stop('account configuration');
+// A manual dispatch is allowed only against the separate test account, so qualification can be proven before a release.
+if(!(e.GITHUB_EVENT_NAME==='release'||(e.GITHUB_EVENT_NAME==='workflow_dispatch'&&e.CLOUDFLARE_ACCOUNT_ID===TEST))||e.GITHUB_RUN_ATTEMPT!=='1')stop('only a first-attempt published release is allowed');
+if(![PROD,TEST].includes(A)||!e.CLOUDFLARE_API_TOKEN)stop('account configuration');
 const day=t=>new Date(t).toISOString().slice(0,10);
 if(Date.parse(day(now)+'T00:00:00Z')+86400000-now<600000)stop('daily reset too close');
 const headers={Authorization:'Bearer '+e.CLOUDFLARE_API_TOKEN,'Content-Type':'application/json'};
@@ -27,7 +28,7 @@ const j=await call('graphql',q),groups=j?.data?.viewer?.accounts?.[0]?.d1Analyti
 if(!Array.isArray(groups)||groups.length>=1000)stop('daily meter incomplete');
 let reads=0,writes=0;for(const g of groups){for(const k of ['rowsRead','rowsWritten'])if(!Number.isSafeInteger(g.sum?.[k])||g.sum[k]<0)stop('daily meter invalid');reads+=g.sum.rowsRead;writes+=g.sum.rowsWritten;}
 const d=await call('accounts/'+A+'/d1/database?per_page=100&page=1');
-if(!Array.isArray(d.result)||d.result.length>=100||!d.result.some(x=>x.uuid==='626cd908-0951-49cf-92a2-9a54cbbb40a8'))stop('database list incomplete');
+if(!Array.isArray(d.result)||d.result.length>=100||(A===PROD&&!d.result.some(x=>x.uuid==='626cd908-0951-49cf-92a2-9a54cbbb40a8')))stop('database list incomplete');
 // One finite suite at a time. Conservative envelope is not an absolute hard
 // statement ceiling; Free enforcement plus large reserve prevents paid usage.
 const observed={reads,writes,databases:d.result.length};

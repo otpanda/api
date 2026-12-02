@@ -1,9 +1,9 @@
 // Fail-closed dispatch-only gate for the phone CPU qualification. Runs before any scratch resource is created.
 // Permission is checked outside this program. This program validates operational limits only.
-const A='a04834f19f0dfd5dc4eb47515d15478d',e=process.env;
+const e=process.env,A=e.CLOUDFLARE_ACCOUNT_ID;
 const stop=why=>{console.error('Phone qualification gate closed: '+why+'. No resources were created.');process.exit(1);};
 if(e.GITHUB_EVENT_NAME!=='workflow_dispatch'||e.GITHUB_RUN_ATTEMPT!=='1')stop('only a first-attempt explicit dispatch may run this');
-if(e.CLOUDFLARE_ACCOUNT_ID!==A||!e.CLOUDFLARE_API_TOKEN)stop('account configuration');
+if(!['a04834f19f0dfd5dc4eb47515d15478d','ff51fc5d6d33158b991f803fc5d77515'].includes(A)||!e.CLOUDFLARE_API_TOKEN)stop('account configuration');
 if(e.GATE_PLAN!=='workers-free')stop('observed plan must be exactly workers-free');
 if(!/^[0-9a-f]{40}$/.test(e.GITHUB_SHA??'')||e.GATE_COMMIT!==e.GITHUB_SHA)stop('observation is not bound to this exact commit');
 const day=t=>new Date(t).toISOString().slice(0,10),now=Date.now(),seen=Date.parse(e.GATE_OBSERVED_AT??'');
