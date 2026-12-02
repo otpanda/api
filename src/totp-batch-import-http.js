@@ -13,13 +13,13 @@ import {decodeBase32} from './totp.js';
 import {base64urlEncode} from './tokens.js';
 import {SESSION_METHOD_JOIN_DELEGATED as SESSION_METHOD_JOIN,SESSION_METHOD_ACTIVE_DELEGATED as SESSION_METHOD_ACTIVE} from './session-method.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',BASE='/v1/manage/totp/';
-export const MAX_BATCH_ITEMS=50,MAX_BODY_BYTES=65536;
+export const MAX_BATCH_ITEMS=50,MAX_BODY_BYTES=65536,MAX_IMPORT_BODY_BYTES=262144;
 const CATALOG_ID=/^[a-z0-9][a-z0-9._-]{0,127}$/,NONCE=/^[A-Za-z0-9_-]{22,64}$/;
 const cors={'Access-Control-Allow-Origin':APP,Vary:'Origin'};
-async function bodyOf(request){
+async function bodyOf(request,limit=MAX_BODY_BYTES){
  if(request.headers.get('content-type')!=='application/json')throw Error();
  const reader=request.body?.getReader();if(!reader)throw Error();let size=0,text='';const decoder=new TextDecoder('utf-8',{fatal:true});
- try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>MAX_BODY_BYTES){await reader.cancel();throw Error();}text+=decoder.decode(value,{stream:true});}return JSON.parse(text+decoder.decode());}finally{reader.releaseLock();}
+ try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit){await reader.cancel();throw Error();}text+=decoder.decode(value,{stream:true});}return JSON.parse(text+decoder.decode());}finally{reader.releaseLock();}
 }
 const exactKeys=(o,...sets)=>o&&typeof o==='object'&&!Array.isArray(o)&&sets.includes(Object.keys(o).sort().join(','));
 // Same per-item rules as the single add (totp-management-http.js). Returns the parsed item or throws.
@@ -60,8 +60,9 @@ export function createTotpBatchImportHttp({db,sessions,getSeedCipher,clock=Date.
    const user=await auth.authenticate(request);if(!user)return reply({error:'unauthorized'},401);
    let value,digest;
    try{
-    value=await bodyOf(request);
-    if(value?.protocol===2)return v2.fetch(new Request(request.url,{method:'POST',headers:request.headers,body:JSON.stringify(value)}),{clientAddress});
+    value=await bodyOf(request,step==='batch-begin'||step==='batch-finish'?MAX_IMPORT_BODY_BYTES:MAX_BODY_BYTES);
+    if(value?.protocol===2||value?.protocol===3)return v2.fetch(new Request(request.url,{method:'POST',headers:request.headers,body:JSON.stringify(value)}),{clientAddress});
+    if((step==='batch-begin'||step==='batch-finish')&&JSON.stringify(value).length>MAX_BODY_BYTES)throw Error();// protocol 1 keeps its 64 KiB body cap
     if(step==='batch-outcome'){if(!exactKeys(value,'batchNonce')||typeof value.batchNonce!=='string'||!NONCE.test(value.batchNonce))throw Error();}
     else{
      if(!exactKeys(value,step==='batch-begin'?'batchNonce,items':'batchNonce,items,response,token')||typeof value.batchNonce!=='string'||!NONCE.test(value.batchNonce)||!Array.isArray(value.items)||value.items.length<1||value.items.length>MAX_BATCH_ITEMS)throw Error();

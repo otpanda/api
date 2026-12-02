@@ -120,3 +120,62 @@ test('authenticated real runtime dispatch reaches v2 recover, v1 shape rejects w
  assert.equal((await(await send(request)).json()).status,'pending');assert.equal((await finish(f,b.admissionId)).status,201);assert.equal((await(await send(request)).json()).status,'saved');
  assert.equal((await send({batchNonce:NONCE})).status,400);assert.equal(await f.count('entries'),2);assert.equal(await f.count('totp_batch_imports'),1);
 }finally{await f.db.sqlite.close();}});
+
+const ADM='a'.repeat(32);
+const begin3=(f,it=items(2),nonce=V2,admission=ADM)=>f.call('batch-begin',{protocol:3,admissionId:admission,items:it,batchNonce:nonce});
+const fence3=(f,id=ADM,nonce=V2)=>f.call('batch-outcome',{protocol:3,admissionId:id,batchNonce:nonce,fence:true});
+const recover3=(f,id=ADM,nonce=V2)=>f.call('batch-recover',{protocol:3,admissionId:id,batchNonce:nonce,recover:true});
+test('protocol3 begin saves without any passkey ceremony, even with no passkey enrolled',async()=>{const f=await fixture();try{
+ await f.db.prepare('DELETE FROM passkey_credentials').run();
+ const r=await begin3(f);assert.equal(r.status,201);
+ const b=await r.json();assert.equal(b.status,'saved');assert.equal(b.protocol,3);assert.equal(b.admissionId,ADM);assert.equal(b.entryIds.length,2);
+ assert.equal(f.seen.length,0);// passkey service never called
+ assert.equal(await f.count('entries'),2);assert.equal(await f.count('totp_seeds'),2);assert.equal(await f.count('totp_batch_imports'),1);assert.equal(await f.count('totp_import_admissions'),0);
+ assert.equal((await begin(f,items(2),'v2:'+'B'.repeat(32))).status,409);// protocol 2 still requires a passkey
+}finally{await f.db.sqlite.close();}});
+test('protocol3 repeated begin returns the stored batch, changed payload conflicts',async()=>{const f=await fixture();try{
+ const first=await(await begin3(f)).json();
+ const again=await begin3(f);assert.equal(again.status,200);
+ const b=await again.json();assert.equal(b.status,'saved');assert.equal(b.protocol,3);assert.deepEqual(b.entryIds,first.entryIds);
+ assert.equal(await f.count('entries'),2);
+ const changed=items(2);changed[0].label='Different';assert.equal((await begin3(f,changed)).status,409);
+ const other=await begin3(f,items(2),V2,'b'.repeat(32));assert.equal(other.status,200);// receipt admission wins on a committed nonce
+ assert.equal(await f.count('totp_batch_imports'),1);
+}finally{await f.db.sqlite.close();}});
+test('protocol3 cap is 200 items and every chunk commits',async()=>{const f=await fixture();try{
+ assert.equal((await begin3(f,items(201))).status,400);
+ const r=await begin3(f,items(200));assert.equal(r.status,201);
+ const b=await r.json();assert.equal(b.entryIds.length,200);
+ assert.equal(await f.count('entries'),200);assert.equal(await f.count('totp_seeds'),200);assert.equal(await f.count('totp_batch_imports'),1);
+}finally{await f.db.sqlite.close();}});
+test('protocol3 outcome and recover reconcile by receipt admission',async()=>{const f=await fixture();try{
+ assert.equal((await(await fence3(f)).json()).status,'none');
+ assert.equal((await(await recover3(f)).json()).status,'not_saved');
+ const saved=await(await begin3(f)).json();
+ assert.equal((await(await fence3(f)).json()).status,'saved');
+ const rec=await(await recover3(f)).json();assert.equal(rec.status,'saved');assert.deepEqual(rec.entryIds,saved.entryIds);
+ assert.equal((await fence3(f,'b'.repeat(32))).status,409);
+ assert.equal((await recover3(f,'b'.repeat(32))).status,409);
+ f.setActor({ownerId:'other',deviceId:'other',generation:0,clientKind:'web',expiresAt:9999999999999});
+ assert.equal((await(await fence3(f)).json()).status,'none');
+ assert.equal((await(await recover3(f)).json()).status,'not_saved');
+}finally{await f.db.sqlite.close();}});
+test('protocol3 insertion fault rolls back receipt, entries and seeds together',async()=>{const f=await fixture();try{
+ await f.db.prepare("CREATE TRIGGER synthetic_v3_abort BEFORE INSERT ON totp_seeds BEGIN SELECT RAISE(ABORT,'synthetic rollback'); END").run();
+ assert.equal((await begin3(f)).status,503);
+ for(const t of ['entries','totp_seeds','totp_batch_imports'])assert.equal(await f.count(t),0);
+ await f.db.prepare('DROP TRIGGER synthetic_v3_abort').run();
+ assert.equal((await begin3(f)).status,201);assert.equal(await f.count('entries'),2);
+}finally{await f.db.sqlite.close();}});
+test('protocol3 oversized body and stale session both fail closed',async()=>{const f=await fixture();try{
+ const huge=items(200).map(v=>({...v,secret:'A'.repeat(2048)}));
+ assert.equal((await begin3(f,huge)).status,400);// over the 256 KiB begin cap, rejected while streaming
+ f.setActor({ownerId:'owner',deviceId:'device',generation:1,clientKind:'web',expiresAt:9999999999999});
+ assert.equal((await begin3(f)).status,401);// stale generation fails the session assert and rolls back
+ assert.equal(await f.count('entries'),0);
+}finally{await f.db.sqlite.close();}});
+test('protocol1 keeps its 64 KiB body cap after the protocol3 limit rise',async()=>{const f=await fixture();try{
+ const big=items(40).map(v=>({...v,secret:'A'.repeat(2048)}));// ~87 KiB: under the 256 KiB stream cap, over the v1 cap
+ assert.equal((await f.call('batch-begin',{items:big,batchNonce:NONCE})).status,400);
+ assert.equal(await f.count('entries'),0);
+}finally{await f.db.sqlite.close();}});
