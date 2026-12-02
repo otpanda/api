@@ -14,4 +14,5 @@ test('release gate reads the plan itself and bounds read-only live reserve',asyn
  mode={writes:71760};r=await run();assert.equal(r.code,1);assert.match(r.text,/insufficient free reserve: writes/);assert.match(r.text,/"writes":71760/);assert.match(r.text,/"writes":10000/);
  mode={writes:70000,reads:3900000};assert.equal((await run()).code,0,'inclusive exact reserve unchanged');
  for(const m of [{denied:true,subsDenied:true},{bad:true},{noProd:true},{writes:79000},{reads:3999999},{extra:7}]){mode=m;assert.equal((await run()).code,1,JSON.stringify(m));}
+ {const T='ff51fc5d6d33158b991f803fc5d77515';mode={noProd:true};assert.equal((await run({CLOUDFLARE_ACCOUNT_ID:T})).code,0,'test account has no production database to find');assert.equal((await run({CLOUDFLARE_ACCOUNT_ID:T,GITHUB_EVENT_NAME:'workflow_dispatch'})).code,0,'manual dispatch is allowed on the test account');assert.equal((await run({GITHUB_EVENT_NAME:'workflow_dispatch'})).code,1,'manual dispatch is refused on production');assert.equal((await run({CLOUDFLARE_ACCOUNT_ID:'0'.repeat(32)})).code,1,'unknown account refused');}
  }finally{srv.close();}});

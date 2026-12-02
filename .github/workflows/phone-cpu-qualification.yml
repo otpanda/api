@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      CLOUDFLARE_ACCOUNT_ID: a04834f19f0dfd5dc4eb47515d15478d
+      CLOUDFLARE_ACCOUNT_ID: ff51fc5d6d33158b991f803fc5d77515
       WRANGLER_SEND_METRICS: 'false'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -36,14 +36,14 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Fail-closed quota and plan gate (read-only)
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_TEST_API_TOKEN }}
           GATE_PLAN: ${{ inputs.plan }}
           GATE_OBSERVED_AT: ${{ inputs.observed_at }}
           GATE_COMMIT: ${{ inputs.commit }}
         run: node qualification/phone/gate.mjs
       - name: Create isolated resources, measure and delete
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_TEST_API_TOKEN }}
         shell: bash
         run: |
           set -uo pipefail
@@ -79,7 +79,7 @@ jobs:
           tailpid=$!
           sleep 12
           prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/phone/wrangler.json")).vars.FIXTURE_PREFIX)')
-          node --no-warnings qualification/phone/driver.mjs "https://$name.abrahammurciano.workers.dev/$prefix" 3
+          node --no-warnings qualification/phone/driver.mjs "https://$name.otpanda-test.workers.dev/$prefix" 3
           echo 'Measurement finished. Capturing logs, then cleaning up.'
           sleep 10
           kill "$tailpid" || true
@@ -89,7 +89,7 @@ jobs:
       - name: Confirm no scratch resources remain
         if: always()
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_TEST_API_TOKEN }}
         run: node qualification/phone/cleanup.mjs "$GITHUB_RUN_ID"
       - name: Preserve synthetic aggregate results
         if: always()
