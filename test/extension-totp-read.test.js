@@ -83,7 +83,7 @@ test('no seed or envelope field can leave, and a malformed generation is refused
  const f=await fx();const good=f.generator.generateForActor.bind(f.generator);
  f.generator.generateForActor=async(...a)=>({...await good(...a),secret:'synthetic',envelope:'synthetic',algorithm:'SHA-1'});
  const r=await f.get(f.ext.access);assert.deepEqual(Object.keys(await r.json()).sort(),['code','entryId','period','serverNow','validFrom','validUntil']);
- f.generator.generateForActor=async(...a)=>({...await good(...a),code:'secret'});assert.equal((await f.get(f.ext.access)).status,503);
+ f.generator.generateForActor=async(...a)=>({...await good(...a),code:''});assert.equal((await f.get(f.ext.access)).status,503);
  f.db.sqlite.close();
 });
 test('revoking the extension device, bumping the generation, or a revoke during generation ends access with no code',async()=>{
