@@ -28,17 +28,25 @@ export function createPersonalOrganizationHttp({db,sessions,organization,clock=D
   if(!methods.includes(request.method))return reply({error:'method_not_allowed'},405);
   const viewer=await auth.authenticate(request);if(!viewer)return reply({error:'unauthorized'},401);
   const rate=await takeRateLimit(db,'organization:'+viewer.ownerId,{now:clock(),limit:120});if(!rate.allowed)return reply({error:'rate_limited'},429,{'Retry-After':String(rate.retryAfter)});
+  let phase='start';
   try{
    let result;
+   phase='read';
    if(request.method==='GET')result={...await organization.read(viewer.ownerId),ranking:await organization.ranking(viewer.ownerId)};
    else{
+    phase='body';
     const body=await bodyOf(request);
     const current=await auth.authenticate(request);if(!current||current.ownerId!==viewer.ownerId||current.deviceId!==viewer.deviceId||current.generation!==viewer.generation)return reply({error:'unauthorized'},401);
+    phase=copy?'copy':'replace';
     if(copy){fields(body,['entryId','receiptId','createdAt']);result=await organization.recordSuccessfulCopy(viewer.ownerId,body,current);}
     else{fields(body,['revision','document']);result=await organization.replace(viewer.ownerId,body.revision,body.document,current);if(!result.ok)return reply({error:'conflict'},409);}
    }
    const current=await auth.authenticate(request);if(!current||current.ownerId!==viewer.ownerId||current.deviceId!==viewer.deviceId||current.generation!==viewer.generation)return reply({error:'unauthorized'},401);
    return reply(result);
-  }catch(error){if(error instanceof RangeError)return reply({error:'request_too_large'},413);if(error instanceof TypeError||error instanceof SyntaxError)return reply({error:'invalid_request'},400);throw error;}
+  }catch(error){if(error instanceof RangeError)return reply({error:'request_too_large'},413);if(error instanceof TypeError||error instanceof SyntaxError)return reply({error:'invalid_request'},400);
+   // Unexpected failure: answer with a CORS-carrying JSON 500 so browsers see the status, and log a short non-private line. Never echo the message.
+   const name=String(error?.name??'Error').replace(/[^A-Za-z0-9_]/g,'').slice(0,40)||'Error';
+   console.error(JSON.stringify({organization:phase,failed:true,error:name,message:String(error?.message??'').replace(/\s+/g,' ').slice(0,200)}));
+   return reply({error:'server_error',code:phase+':'+name},500);}
  }};
 }
