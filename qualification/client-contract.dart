@@ -161,7 +161,6 @@ final class CommonHorizonBatch {
       if (!_integer(p) ||
           !_integer(from) ||
           digits is! int ||
-          (digits != 6 && digits != 7 && digits != 8) ||
           codes is! List ||
           codes.isEmpty) {
         bad();
@@ -172,9 +171,8 @@ final class CommonHorizonBatch {
           start % period != 0) {
         bad();
       }
-      final shape = RegExp('^[0-9]{$digits}\$');
       for (final c in codes) {
-        if (c is! String || !shape.hasMatch(c)) bad();
+        if (c is! String || c.isEmpty) bad();
       }
       final n = codes.length;
       count += n;

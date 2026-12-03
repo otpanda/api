@@ -65,3 +65,9 @@ test('provider-event replay cannot overwrite or reassign a code; revocation bloc
  await assert.rejects(store.receive('a',{...incoming,eventId:'later'}));
  db.sqlite.close();
 });
+test('received code values are opaque: letters, spaces, symbols and long values are stored, empty and control characters are not',async()=>{
+ const {store,incoming}=await setup();
+ let n=0;
+ for(const code of ['AB12CD','G-123 456','a_b.c#9','1234567890123','X'.repeat(128)])assert.equal((await store.receive('a',{...incoming,eventId:'opaque-'+(n++),code})).inserted,true,code);
+ for(const code of ['','a\nb','X'.repeat(129)])await assert.rejects(()=>store.receive('a',{...incoming,eventId:'bad-'+(n++),code}),code.slice(0,5));
+});

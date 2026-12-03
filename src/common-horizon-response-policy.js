@@ -1,8 +1,7 @@
 // Pure explicit policy. Caller supplies current shared route constraints; no production defaults.
 export function responsePolicy({minPeriod,maxPeriod,digits,maxCodesPerEntry,budget}){
  if(!Number.isSafeInteger(minPeriod)||minPeriod<1||!Number.isSafeInteger(maxPeriod)||maxPeriod<minPeriod||!Array.isArray(digits)||!digits.length||new Set(digits).size!==digits.length||digits.some(d=>!Number.isSafeInteger(d)||d<1||d>16)||![maxCodesPerEntry,budget].every(n=>Number.isSafeInteger(n)&&n>0))throw new TypeError('Invalid explicit policy');
- const patterns=new Map(digits.map(d=>[d,new RegExp(`^\\d{${d}}$`)]));
- return Object.freeze({minPeriod,maxPeriod,maxCodesPerEntry,budget,validEntry(e){return e&&typeof e.entryId==='string'&&e.entryId.length>0&&Number.isSafeInteger(e.period)&&e.period>=minPeriod&&e.period<=maxPeriod&&patterns.has(e.digits)&&Number.isSafeInteger(e.validFrom)&&e.validFrom>=0&&e.validFrom%e.period===0&&Array.isArray(e.codes)&&e.codes.length>0&&e.codes.length<=maxCodesPerEntry&&e.codes.every(c=>typeof c==='string'&&patterns.get(e.digits).test(c));}});
+ return Object.freeze({minPeriod,maxPeriod,maxCodesPerEntry,budget,validEntry(e){return e&&typeof e.entryId==='string'&&e.entryId.length>0&&Number.isSafeInteger(e.period)&&e.period>=minPeriod&&e.period<=maxPeriod&&Number.isSafeInteger(e.digits)&&e.digits>0&&Number.isSafeInteger(e.validFrom)&&e.validFrom>=0&&e.validFrom%e.period===0&&Array.isArray(e.codes)&&e.codes.length>0&&e.codes.length<=maxCodesPerEntry&&e.codes.every(c=>typeof c==='string'&&c.length>0);}});
 }
 export function validateResponse(r,ids,policy,{startOffsetMs=0}={}){
  if(!r||!Array.isArray(r.entries)||!Array.isArray(r.omitted)||!Number.isSafeInteger(r.serverNow)||r.serverNow<0||!Number.isSafeInteger(r.totalCodes)||r.totalCodes<0||r.totalCodes>policy.budget)return false;
