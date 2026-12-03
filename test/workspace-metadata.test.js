@@ -221,8 +221,7 @@ test('an adjacent stale organization PUT writes neither document nor winners',as
  const stale=await organization.replace('viewer',0,{tags:[{id:'t1',label:'Work'}],entries:[{entryId:'e1',pinned:true,tagIds:[]}]});
  assert.equal(stale.ok,false);
  assert.equal(db.sqlite.prepare(`SELECT value FROM workspace_metadata_winners WHERE owner_id='viewer' AND entry_id='e1' AND field='pinned'`).get().value,'false');
- const doc=JSON.parse(db.sqlite.prepare('SELECT document FROM personal_organization').get().document);
- assert.equal(doc.entries.find(e=>e.entryId==='e1').pinned,false);
+ assert.equal((await organization.read('viewer')).entries.find(e=>e.entryId==='e1')?.pinned??false,false);
  assert.equal(db.sqlite.prepare('SELECT revision FROM personal_organization').get().revision,1);
  db.sqlite.close();
 });
@@ -304,9 +303,9 @@ test('bootstrap carries the canonical display baseline in one atomic batch snaps
  const spy={...db,batch:async s=>{batches.push(s);for(const x of s)batched.add(x);return db.batch(s);},prepare:sql=>{const q=db.prepare(sql);return{__sql:sql,bind:(...v)=>{const b=q.bind(...v);const exec={__sql:sql,first:async()=>{if(!batched.has(exec))direct.push(sql);return b.first();},all:async()=>{if(!batched.has(exec))direct.push(sql);return b.all();},run:async()=>{if(!batched.has(exec))direct.push(sql);return b.run();}};return exec;}};}};
  const storeSpy=new WorkspaceMetadataStore(spy,{clock:()=>NOW});
  const boot=await storeSpy.bootstrap('viewer');
- // Exactly one batch of 3 statements; no sequential awaited selects.
+ // Exactly one batch of 4 statements (entries, winners, revision, tags); no sequential awaited selects.
  assert.equal(batches.length,1);
- assert.equal(batches[0].length,3);
+ assert.equal(batches[0].length,4);
  assert.equal(direct.length,0);
  const own=boot.entries.find(x=>x.entry==='e1');
  assert.equal(own.label,'Old');

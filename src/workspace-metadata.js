@@ -54,7 +54,7 @@ function guardJson(guard,viewerId){
  return JSON.stringify(guard);
 }
 function sessionGuard(param,now){return `(?${param} IS NULL OR EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=json_extract(?${param},'$.deviceId') AND d.owner_id=?1 AND d.generation=json_extract(?${param},'$.generation') AND s.generation=d.generation AND d.revoked_at IS NULL AND ${MA} AND d.client_kind IN ('web','android') AND d.created_at<=?${now} AND d.expires_at>?${now} AND json_extract(?${param},'$.expiresAt')>?${now}))`;}
-const NEWER=`(excluded.edited_at>workspace_metadata_winners.edited_at)OR(excluded.edited_at=workspace_metadata_winners.edited_at AND excluded.device>workspace_metadata_winners.device)OR(excluded.edited_at=workspace_metadata_winners.edited_at AND excluded.device=workspace_metadata_winners.device AND excluded.operation>workspace_metadata_winners.operation)`;
+export const NEWER=`(excluded.edited_at>workspace_metadata_winners.edited_at)OR(excluded.edited_at=workspace_metadata_winners.edited_at AND excluded.device>workspace_metadata_winners.device)OR(excluded.edited_at=workspace_metadata_winners.edited_at AND excluded.device=workspace_metadata_winners.device AND excluded.operation>workspace_metadata_winners.operation)`;
 // The optional guard gates BOTH the insert and the conflict update on live
 // SQL state (session/access/ownership/CAS), so a winner row is never written
 // after the authority it depends on is gone. Guard placeholders start at ?9.
@@ -72,8 +72,6 @@ export function serverStamp(now){return{editedAt:now,device:'server',operation:c
 // silently overwrites a NEWER recorded edit, and its own fields are recorded
 // with the server stamp in the same transaction.
 export async function overlayOrganizationWinners(db,viewerId,document,stamp){
- const old=await db.prepare('SELECT document FROM personal_organization WHERE viewer_id=?1').bind(viewerId).first();
- const oldEntries=new Map(old?(JSON.parse(old.document).entries??[]).map(e=>[e.entryId,e]):[]);
  const winners=new Map();
  for(const w of (await db.prepare('SELECT entry_id AS entry,field,value,edited_at AS editedAt,device,operation FROM workspace_metadata_winners WHERE owner_id=?1').bind(viewerId).all()).results)winners.set(w.entry+'\n'+w.field,w);
  const inputEntries=new Map(document.entries.map(e=>[e.entryId,e]));
@@ -84,7 +82,8 @@ export async function overlayOrganizationWinners(db,viewerId,document,stamp){
  const candidate=new Map();
  const consider=(entryId,field)=>{if(field.startsWith('tag/')&&!definedTags.has(field.slice(4)))return;candidate.set(entryId+'\n'+field,{entryId,field});};
  for(const [entryId,e] of inputEntries){consider(entryId,'pinned');for(const t of e.tagIds)consider(entryId,'tag/'+t);}
- for(const [entryId,e] of oldEntries){consider(entryId,'pinned');for(const t of e.tagIds)consider(entryId,'tag/'+t);}
+ // Everything currently recorded as on for this viewer is a candidate too, so a pin or tag the PUT leaves out is switched off.
+ for(const w of winners.values()){if(w.field!=='pinned'&&!w.field.startsWith('tag/'))continue;if(JSON.parse(w.value)===true)consider(w.entry,w.field);}
  const finalEntries=new Map(),upserts=[];
  for(const {entryId,field} of candidate.values()){
   const input=inputEntries.get(entryId);
@@ -138,10 +137,9 @@ export class WorkspaceMetadataStore{
   if((kind.kind==='label'||kind.kind==='account')&&entry.owner!==viewerId)return{ok:false,status:403,error:'scope_revoked'};
   const value=validateValue(kind.kind==='tag'?'tag':kind.kind,edit.value);
   if(kind.kind==='tag'){
-   const org=await this.#db.prepare('SELECT document FROM personal_organization WHERE viewer_id=?1').bind(viewerId).first();
-   const tags=org?(JSON.parse(org.document).tags??[]):[];
    // Tag membership cannot create or rename a tag definition (known gap).
-   if(!tags.some(t=>t.id===kind.tagId))return{ok:false,status:422,error:'tag_missing'};
+   const defined=await this.#db.prepare('SELECT 1 AS ok FROM personal_tags WHERE viewer_id=?1 AND tag_id=?2').bind(viewerId,kind.tagId).first();
+   if(!defined)return{ok:false,status:422,error:'tag_missing'};
   }
   const guardValue=guardJson(guard,viewerId);
   const stamp={editedAt:edit.editedAt,device:edit.device,operation:edit.operation};
@@ -185,14 +183,8 @@ export class WorkspaceMetadataStore{
     if(cmp<0)return{ok:true,winner:envelope(recorded)};
     if(cmp===0)return JSON.stringify(recorded.value)===JSON.stringify(value)?{ok:true,winner:envelope(recorded)}:{ok:false,status:409,error:'inconsistent_operation'};
    }
-   const org=await this.#db.prepare('SELECT revision,document FROM personal_organization WHERE viewer_id=?1').bind(viewerId).first();
-   const revision=org?org.revision:0,doc=org?JSON.parse(org.document):{tags:[],entries:[]};
-   const entries=doc.entries.filter(e=>e.entryId!==edit.entry);
-   const current=doc.entries.find(e=>e.entryId===edit.entry)??{entryId:edit.entry,pinned:false,tagIds:[]};
-   const next={entryId:edit.entry,pinned:current.pinned,tagIds:[...current.tagIds]};
-   if(kind.kind==='pinned')next.pinned=value;else if(value&&!next.tagIds.includes(kind.tagId))next.tagIds.push(kind.tagId);else if(!value)next.tagIds=next.tagIds.filter(t=>t!==kind.tagId);
-   if(next.pinned||next.tagIds.length>0)entries.push(next);
-   const document=JSON.stringify({tags:doc.tags,entries});
+   const org=await this.#db.prepare('SELECT revision FROM personal_organization WHERE viewer_id=?1').bind(viewerId).first();
+   const revision=org?org.revision:0;
    const marker=crypto.randomUUID();
    const access=`EXISTS(SELECT 1 FROM entries ge WHERE ge.entry_id=?2 AND (ge.owner_id=?1 OR EXISTS(SELECT 1 FROM entry_readers gs WHERE gs.entry_id=ge.entry_id AND gs.recipient_id=?1 AND gs.revoked_at IS NULL)))`;
    const session=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=json_extract(?10,'$.deviceId') AND d.owner_id=?1 AND d.generation=json_extract(?10,'$.generation') AND s.generation=d.generation AND d.revoked_at IS NULL AND ${MA} AND d.client_kind IN ('web','android') AND d.created_at<=?9 AND d.expires_at>?9 AND json_extract(?10,'$.expiresAt')>?9)`;
@@ -203,8 +195,8 @@ export class WorkspaceMetadataStore{
    const expected=`COALESCE((SELECT g.generation FROM recipient_access_generations g WHERE g.entry_id=?2 AND g.recipient_id=?1),0)=?12`;
    const guard={sql:`EXISTS(SELECT 1 FROM personal_organization po WHERE po.viewer_id=?1 AND po.operation=?11) AND ${access} AND ${session} AND ${expected}`,bind:[now,guardValue,marker,entry.generation]};
    const statements=[
-    this.#db.prepare(`INSERT INTO personal_organization(viewer_id,revision,document,updated_at) SELECT ?1,0,'{"tags":[],"entries":[]}',?2 WHERE ${sessionGuard(3,2)} ON CONFLICT(viewer_id) DO NOTHING`).bind(viewerId,now,guardValue),
-    this.#db.prepare(`UPDATE personal_organization SET revision=revision+1,document=?2,updated_at=?3,operation=?7 WHERE viewer_id=?1 AND revision=?4 AND ${sessionGuard(5,3)} AND EXISTS(SELECT 1 FROM entries ge WHERE ge.entry_id=?6 AND (ge.owner_id=?1 OR EXISTS(SELECT 1 FROM entry_readers gs WHERE gs.entry_id=ge.entry_id AND gs.recipient_id=?1 AND gs.revoked_at IS NULL))) AND COALESCE((SELECT g.generation FROM recipient_access_generations g WHERE g.entry_id=?6 AND g.recipient_id=?1),0)=?8`).bind(viewerId,document,now,revision,guardValue,edit.entry,marker,entry.generation),
+    this.#db.prepare(`INSERT INTO personal_organization(viewer_id,revision,updated_at) SELECT ?1,0,?2 WHERE ${sessionGuard(3,2)} ON CONFLICT(viewer_id) DO NOTHING`).bind(viewerId,now,guardValue),
+    this.#db.prepare(`UPDATE personal_organization SET revision=revision+1,updated_at=?2,operation=?6 WHERE viewer_id=?1 AND revision=?3 AND ${sessionGuard(4,2)} AND EXISTS(SELECT 1 FROM entries ge WHERE ge.entry_id=?5 AND (ge.owner_id=?1 OR EXISTS(SELECT 1 FROM entry_readers gs WHERE gs.entry_id=ge.entry_id AND gs.recipient_id=?1 AND gs.revoked_at IS NULL))) AND COALESCE((SELECT g.generation FROM recipient_access_generations g WHERE g.entry_id=?5 AND g.recipient_id=?1),0)=?7`).bind(viewerId,now,revision,guardValue,edit.entry,marker,entry.generation),
     upsertStatement(this.#db,record,guard),
     this.#db.prepare(`INSERT INTO tx_assert SELECT CASE WHEN EXISTS(SELECT 1 FROM personal_organization po WHERE po.viewer_id=?1 AND po.operation=?2) AND NOT EXISTS(SELECT 1 FROM workspace_metadata_winners w WHERE w.owner_id=?1 AND w.entry_id=?3 AND w.field=?4 AND w.edited_at=?5 AND w.device=?6 AND w.operation=?7) THEN 0 ELSE 1 END`).bind(viewerId,marker,edit.entry,edit.field,edit.editedAt,edit.device,edit.operation)
    ];
@@ -238,15 +230,15 @@ export class WorkspaceMetadataStore{
   // interleave with a committed edit and pair a new baseline with old winners.
   // LIMIT n+1 detects overflow: a bounded snapshot REFUSES (typed 413) rather
   // than silently truncating, so exactly-n rows is always valid and complete.
-  const [entryRows,winnerRows,orgRows]=await this.#db.batch([
+  const [entryRows,winnerRows,orgRows,tagRows]=await this.#db.batch([
    this.#db.prepare(`SELECT e.entry_id AS entry,e.owner_id AS owner,e.created_at AS created,e.label AS label,e.account_name AS account,e.service_id AS serviceId,CASE WHEN e.service_id='custom-totp' THEN e.label ELSE s.name END AS serviceName,s.icon_key AS iconKey,e.catalog_id AS catalogId,e.issuer AS issuer,(t.entry_id IS NOT NULL) AS totp,t.digits AS digits,COALESCE((SELECT g.generation FROM recipient_access_generations g WHERE g.entry_id=e.entry_id AND g.recipient_id=?1),0) AS generation FROM entries e LEFT JOIN services s ON s.service_id=e.service_id LEFT JOIN totp_seeds t ON t.entry_id=e.entry_id AND t.owner_id=e.owner_id WHERE ${access} ORDER BY e.entry_id LIMIT ${maxEntries+1}`).bind(viewerId),
    this.#db.prepare(`SELECT w.owner_id AS owner,w.entry_id AS entry,w.field,w.value,w.edited_at AS editedAt,w.device,w.operation FROM workspace_metadata_winners w JOIN entries e ON e.entry_id=w.entry_id WHERE (w.owner_id=?1 AND ${access}) OR (w.field IN ('label','account') AND ${access}) ORDER BY w.entry_id,w.field LIMIT ${maxWinners+1}`).bind(viewerId),
-   this.#db.prepare('SELECT revision,document FROM personal_organization WHERE viewer_id=?1').bind(viewerId)
+   this.#db.prepare('SELECT revision FROM personal_organization WHERE viewer_id=?1').bind(viewerId),
+   this.#db.prepare('SELECT tag_id AS id,label FROM personal_tags WHERE viewer_id=?1 ORDER BY rowid').bind(viewerId)
   ]);
   const entries=entryRows.results,winners=winnerRows.results,org=orgRows.results[0]??null;
   if(entries.length>maxEntries)return{ok:false,status:413,error:'workspace_snapshot_too_large',bound:'entries',limit:maxEntries};
   if(winners.length>maxWinners)return{ok:false,status:413,error:'workspace_snapshot_too_large',bound:'winners',limit:maxWinners};
-  const document=org?JSON.parse(org.document):{tags:[],entries:[]};
   const byEntry=new Map(entries.map(e=>[e.entry,[]]));
   for(const w of winners){if(!byEntry.has(w.entry))byEntry.set(w.entry,[]);byEntry.get(w.entry).push({field:w.field,value:wireValue(w.field,JSON.parse(w.value)),editedAt:w.editedAt,device:w.device,operation:w.operation});}
   const out=[];
@@ -262,7 +254,7 @@ export class WorkspaceMetadataStore{
    // owner in storage.
    out.push({entry:e.entry,role,incarnation,label:e.label,account:wireValue('account',e.account),serviceId:e.serviceId,serviceName:e.serviceName??null,iconKey:e.iconKey??null,catalogId:e.catalogId??null,issuer:e.issuer??null,createdAt:e.created,totp:!!e.totp,digits:e.digits??null,winners:(byEntry.get(e.entry)??[]).map(w=>({owner:viewerId,incarnation,...w}))});
   }
-  const tags=document.tags??[];
+  const tags=tagRows.results.map(t=>({id:t.id,label:t.label}));
   const basis=JSON.stringify({entries:out.map(e=>[e.entry,e.role,e.incarnation,e.label,e.account,e.serviceId,e.serviceName,e.iconKey,e.catalogId,e.issuer,e.createdAt,e.totp,e.digits,e.winners.map(w=>[w.field,w.editedAt,w.device,w.operation,JSON.stringify(w.value)])]),tags,organizationRevision:org?org.revision:0});
   // complete:true asserts the entries array is the FULL visible set: any
   // overflow already refused above, so exactly-maxEntries rows is complete.
