@@ -35,7 +35,7 @@ export function createCommonHorizonBatchHttp({db,sessions,generator,clock=Date.n
  if(horizonPolicy.entryCap>49)throw new RangeError('D1 revalidation parameter bound exceeded');
  if(horizonPolicy.maxWindow>600||maxCodes>64)throw new RangeError('Generator bounds exceeded');
  planCommonHorizon({...horizonPolicy,now:0,periods:[],requestedWindow:horizonPolicy.maxWindow});
- const policy=responsePolicy({...horizonPolicy,digits:[6,7,8],maxCodesPerEntry:maxCodes});
+ const policy=responsePolicy({...horizonPolicy,digits:[6,7,8,9,10],maxCodesPerEntry:maxCodes});
  if(!db||typeof generator?.generateWindowForActor!=='function'||typeof clock!=='function')throw new TypeError('TOTP batch dependencies required');
  const auth=createDeviceSessionAuth({sessions,native});
  let completedBatch=false;
