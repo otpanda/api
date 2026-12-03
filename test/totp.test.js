@@ -26,6 +26,7 @@ test('reject invalid time, counter, algorithm, key and digits', async () => {
   await assert.rejects(hotp(secret,1));
   await assert.rejects(hotp(secret,2n**64n));
   await assert.rejects(hotp(secret,0n,{digits:5}));
+  await assert.rejects(hotp(secret,0n,{digits:11}));
   await assert.rejects(hotp(secret,0n,{algorithm:'MD5'}));
   await assert.rejects(hotp(new Uint8Array(0),0n));
 });
@@ -53,7 +54,7 @@ const fixedSecret = length => Uint8Array.from({ length }, (_, i) => (i * 37 + le
 test('SHA-1 fast path matches crypto.subtle at boundary secrets, counters and digits', async () => {
   for (const length of SECRET_LENGTHS) {
     const secretBytes = fixedSecret(length);
-    for (const digits of [6, 7, 8]) {
+    for (const digits of [6, 7, 8, 9, 10]) {
       for (const counter of COUNTERS) {
         assert.equal(await hotp(secretBytes, counter, { digits }), await subtleHotp(secretBytes, counter, digits),
           `length=${length} digits=${digits} counter=${counter}`);

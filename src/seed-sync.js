@@ -22,7 +22,7 @@ export const seedSyncEnrollBinding=(ownerId,deviceId,actionDigest)=>hashText(JSO
 export const entriesDigest=entries=>hashText(JSON.stringify([...entries].sort((a,b)=>a.entryId<b.entryId?-1:1).map(e=>[e.entryId,e.seedVersion])));
 export function representable(r){
  if(r.algorithm==null||r.digits==null||r.period==null||r.seed_bytes==null)return 'metadata_pending';
- if(!ALGORITHMS.includes(r.algorithm)||!Number.isInteger(r.digits)||r.digits<6||r.digits>8||!Number.isSafeInteger(r.period)||r.period<1||r.period>86400||!Number.isInteger(r.seed_bytes)||r.seed_bytes<10||r.seed_bytes>128)return 'unsupported';
+ if(!ALGORITHMS.includes(r.algorithm)||!Number.isInteger(r.digits)||r.digits<6||r.digits>10||!Number.isSafeInteger(r.period)||r.period<1||r.period>86400||!Number.isInteger(r.seed_bytes)||r.seed_bytes<10||r.seed_bytes>128)return 'unsupported';
  return undefined;
 }
 // Active android session of the caller (D device, O owner, G generation, N now).
