@@ -102,3 +102,10 @@ test('finalizer offset: invalid values rejected, offset 0 equals omitted, trim a
  assert.equal(run({offsetMs:30000},89500).status,'expired','coverage must outlast the requested start by minRemaining');
  assert.equal(run({},89500).status,'ok');
 });
+
+test('mixed 6, 9 and 10 digit batch returns 200 with every entry (api#190)',async()=>{const f=await fixture([30,30,30]);try{
+ for(const [i,d] of [6,9,10].entries())await f.seeds.putSeed('owner',f.ids[i],{secret:SECRET,algorithm:'SHA-1',digits:d,period:30},0);
+ const r=await f.run(f.qs(f.ids));assert.equal(r.status,200);const b=await r.json();
+ assert.equal(b.entries.length,3);assert.deepEqual(b.entries.map(e=>e.digits),[6,9,10]);
+ for(const e of b.entries)for(const c of e.codes)assert.equal(c.length,e.digits);
+}finally{close(f);}});
