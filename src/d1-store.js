@@ -49,7 +49,7 @@ export class D1CodeStore {
   async put({ ownerId, recordId, serviceId, code, receivedAt, expiresAt }) {
     [ownerId, recordId, serviceId].forEach(requireId);
     if (!Number.isSafeInteger(receivedAt) || receivedAt < 0 || !Number.isSafeInteger(expiresAt) || expiresAt <= receivedAt || expiresAt - receivedAt > 86_400_000) throw new TypeError('Code lifetime must be at most 24 hours');
-    if (typeof code !== 'string' || !/^[A-Za-z0-9-]{4,32}$/.test(code)) throw new TypeError('Invalid verification code');
+    if (typeof code !== 'string' || !/^[^\x00-\x1f\x7f]{1,128}$/.test(code)) throw new TypeError('Invalid verification code');
     const context = { ownerId, recordId, serviceId, receivedAt, expiresAt };
     const envelope = await this.cipher.encrypt(code, context);
     // A provider replay cannot overwrite the first accepted record.

@@ -88,7 +88,7 @@ export class SourceEntryStore {
   }
   async receive(ownerId, {sourceId,eventId,code,receivedAt,expiresAt,sender,receiver,accountHint,text,subject,context:reviewContext}) {
     [ownerId,sourceId,eventId].forEach(id);
-    if(typeof code!=='string' || !/^[A-Za-z0-9-]{4,32}$/.test(code) || !Number.isSafeInteger(receivedAt) || receivedAt<0 || !Number.isSafeInteger(expiresAt) || expiresAt<=receivedAt || expiresAt-receivedAt>86400000)throw new TypeError('Bounded code lifetime required');
+    if(typeof code!=='string' || !/^[^\x00-\x1f\x7f]{1,128}$/.test(code) || !Number.isSafeInteger(receivedAt) || receivedAt<0 || !Number.isSafeInteger(expiresAt) || expiresAt<=receivedAt || expiresAt-receivedAt>86400000)throw new TypeError('Bounded code lifetime required');
     const source=await this.db.prepare('SELECT source_id,kind FROM sources WHERE owner_id = ?1 AND source_id = ?2 AND revoked_at IS NULL').bind(ownerId,sourceId).first();
     if(!source)throw new Error('Source unavailable');
     // Keyed template digest of the code-redacted, digit-free SMS text or email SUBJECT. Computed once here; the text itself is never stored. Off (null) without a secret.
