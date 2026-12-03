@@ -40,16 +40,17 @@ WHERE json_valid(o.document)
 -- Rebuild personal_organization without the document column. It keeps only the
 -- revision (compare-and-swap counter), the last operation marker and the time.
 -- No other table points at it, so the swap is safe.
-CREATE TABLE personal_organization_new (
+CREATE TABLE personal_organization_keep AS SELECT viewer_id,revision,updated_at,operation FROM personal_organization;
+DROP TABLE personal_organization;
+CREATE TABLE personal_organization (
   viewer_id TEXT PRIMARY KEY REFERENCES accounts(owner_id) ON DELETE CASCADE,
   revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0),
   updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
   operation TEXT
 );
-INSERT INTO personal_organization_new(viewer_id,revision,updated_at,operation)
-SELECT viewer_id,revision,updated_at,operation FROM personal_organization;
-DROP TABLE personal_organization;
-ALTER TABLE personal_organization_new RENAME TO personal_organization;
+INSERT INTO personal_organization(viewer_id,revision,updated_at,operation)
+SELECT viewer_id,revision,updated_at,operation FROM personal_organization_keep;
+DROP TABLE personal_organization_keep;
 -- Other open devices learn about a change through the realtime outbox: on a new
 -- row and now on every revision change (it used to fire on a document change).
 CREATE TRIGGER realtime_org_insert AFTER INSERT ON personal_organization BEGIN
