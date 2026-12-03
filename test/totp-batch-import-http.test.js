@@ -51,7 +51,7 @@ test('finish with changed items or a bad proof commits nothing',async()=>{
 test('invalid items, limits and shapes reject the whole batch without echoing input',async()=>{
  const f=await fixture();try{
   const good=items(2);
-  const bads=[[...good,{label:'x',account:'a',secret:'bad'}],[...good,{...good[0],extra:1}],[...good,{...good[0],label:''}],[],items(MAX_BATCH_ITEMS+1),[...good,{...good[0],secret:uri('z','&digits=9')}],[...good,{...good[0],catalogId:'BAD ID'}]];
+  const bads=[[...good,{label:'x',account:'a',secret:'bad'}],[...good,{...good[0],extra:1}],[...good,{...good[0],label:''}],[],items(MAX_BATCH_ITEMS+1),[...good,{...good[0],secret:uri('z','&digits=11')}],[...good,{...good[0],catalogId:'BAD ID'}]];
   for(const b of bads){const r=await f.call('batch-begin',{items:b,batchNonce:NONCE});assert.equal(r.status,400);assert.deepEqual(await r.json(),{error:'invalid_request'});assert.equal((await f.call('batch-finish',fin(b))).status,400);}
   for(const n of ['short','has space has space has space','']) assert.equal((await f.call('batch-begin',{items:good,batchNonce:n})).status,400);
   assert.equal((await f.call('batch-begin',{items:good,batchNonce:NONCE,x:1})).status,400);

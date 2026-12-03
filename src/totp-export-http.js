@@ -104,7 +104,7 @@ export function createTotpExportHttp({db,sessions,getSeedCipher,clock=Date.now,n
      if(!r.envelope||r.entry_id!==pairs[i].entryId||await hashText(r.envelope)!==pairs[i].version)return reply({error:'changed'},409);// re-seeded or removed since begin: nothing sealed
      const p=JSON.parse(await cipher.decrypt(JSON.parse(r.envelope),{ownerId:user.ownerId,entryId:r.entry_id}));
      const secret=base64urlDecode(p.secret,Math.floor(String(p.secret).length*6/8));if(!secret)return reply({error:'unavailable'},503);
-     if(secret.length<10||secret.length>128||!['SHA-1','SHA-256','SHA-512'].includes(p.algorithm)||![6,7,8].includes(p.digits)||!Number.isInteger(p.period)||p.period<1||p.period>86400){secret.fill(0);return reply({error:'unavailable'},503);}
+     if(secret.length<10||secret.length>128||!['SHA-1','SHA-256','SHA-512'].includes(p.algorithm)||![6,7,8,9,10].includes(p.digits)||!Number.isInteger(p.period)||p.period<1||p.period>86400){secret.fill(0);return reply({error:'unavailable'},503);}
      items.push({aad:{label:r.label,account:r.account_name,issuer:r.issuer,catalogId:r.catalog_id,ownerId:user.ownerId,deviceId:user.deviceId,generation:user.generation,entryId:r.entry_id,seedVersion:pairs[i].version,algorithm:p.algorithm,digits:p.digits,period:p.period},secret});
      meta.push({entryId:r.entry_id,version:pairs[i].version,label:r.label,account:r.account_name,issuer:r.issuer,catalogId:r.catalog_id,algorithm:p.algorithm,digits:p.digits,period:p.period});
     }

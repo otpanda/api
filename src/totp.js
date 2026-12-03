@@ -37,7 +37,7 @@ export function decodeBase32(encoded) {
 
 export async function hotp(secret, counter, { digits = 6, algorithm = 'SHA-1' } = {}) {
   if (!(secret instanceof Uint8Array) || secret.byteLength < 10) throw new TypeError('Secret must contain at least 80 bits');
-  if (!Number.isInteger(digits) || digits < 6 || digits > 8) throw new RangeError('Digits must be 6 through 8');
+  if (!Number.isInteger(digits) || digits < 6 || digits > 10) throw new RangeError('Digits must be 6 through 10');
   if (!ALGORITHMS.has(algorithm)) throw new RangeError('Unsupported HMAC algorithm');
   if (typeof counter !== 'bigint' || counter < 0n || counter > 0xffffffffffffffffn) throw new RangeError('Invalid counter');
   const message = new Uint8Array(8);
@@ -70,7 +70,7 @@ export async function totpWindow(secret, { unixSeconds, period = 30, digits = 6,
   if (!(secret instanceof Uint8Array) || secret.byteLength < 10) throw new TypeError('Secret must contain at least 80 bits');
   if (!Number.isSafeInteger(unixSeconds) || unixSeconds < 0) throw new RangeError('Explicit nonnegative integer Unix time required');
   if (!Number.isSafeInteger(period) || period <= 0) throw new RangeError('Invalid period');
-  if (!Number.isInteger(digits) || digits < 6 || digits > 8) throw new RangeError('Digits must be 6 through 8');
+  if (!Number.isInteger(digits) || digits < 6 || digits > 10) throw new RangeError('Digits must be 6 through 10');
   if (!ALGORITHMS.has(algorithm)) throw new RangeError('Unsupported HMAC algorithm');
   if (!Number.isInteger(count) || count < 1 || count > 64) throw new RangeError('Invalid window count');
   const first = BigInt(Math.floor(unixSeconds / period));
