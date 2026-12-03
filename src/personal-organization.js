@@ -1,5 +1,5 @@
 import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
-import {overlayOrganizationWinners,serverStamp,upsertStatement} from './workspace-metadata.js';
+import {overlayOrganizationWinners,serverStamp,NEWER} from './workspace-metadata.js';
 const MAX_BYTES = 131072;
 function identifier(v) { if(typeof v!=='string'||!v.trim()||v.length>256||/[\x00-\x1f\x7f]/.test(v))throw new TypeError('Invalid organization identifier'); return v; }
 function exact(v,keys) { if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).length!==keys.length||keys.some(k=>!Object.hasOwn(v,k)))throw new TypeError('Invalid organization document'); }
@@ -37,12 +37,22 @@ export class PersonalOrganizationStore {
  constructor(db,{clock=Date.now}={}) {this.#db=db;this.#clock=clock;}
  async read(viewerId) {
   identifier(viewerId);
-  const row=await this.#db.prepare('SELECT revision,document FROM personal_organization WHERE viewer_id=?1').bind(viewerId).first();
-  if(!row)return {revision:0,tags:[],entries:[]};
-  const document=validate(JSON.parse(row.document));
-  const accessible=await this.#db.prepare(`SELECT p.value->>'$.entryId' AS entry_id FROM json_each(?2,'$.entries') p WHERE ${ACCESS}`).bind(viewerId,row.document).all();
-  const known=new Set(accessible.results.map(e=>e.entry_id));
-  return {revision:row.revision,tags:document.tags,entries:document.entries.filter(e=>known.has(e.entryId))};
+  // One batch is one consistent snapshot: revision, tag definitions and per-field rows.
+  const [rev,tagRows,fieldRows]=await this.#db.batch([
+   this.#db.prepare('SELECT revision FROM personal_organization WHERE viewer_id=?1').bind(viewerId),
+   this.#db.prepare('SELECT tag_id AS id,label FROM personal_tags WHERE viewer_id=?1 ORDER BY rowid').bind(viewerId),
+   this.#db.prepare(`SELECT w.entry_id AS entryId,w.field,w.value FROM workspace_metadata_winners w WHERE w.owner_id=?1 AND (w.field='pinned' OR w.field LIKE 'tag/%') AND EXISTS(SELECT 1 FROM entries e WHERE e.entry_id=w.entry_id AND (e.owner_id=?1 OR EXISTS(SELECT 1 FROM entry_readers s WHERE s.entry_id=e.entry_id AND s.recipient_id=?1 AND s.revoked_at IS NULL))) ORDER BY w.entry_id,w.field`).bind(viewerId)
+  ]);
+  const tags=tagRows.results.map(t=>({id:t.id,label:t.label})),defined=new Set(tags.map(t=>t.id));
+  const byEntry=new Map();
+  for(const r of fieldRows.results){
+   if(JSON.parse(r.value)!==true)continue;
+   const e=byEntry.get(r.entryId)??{entryId:r.entryId,pinned:false,tagIds:[]};
+   if(r.field==='pinned')e.pinned=true;else{const id=r.field.slice(4);if(defined.has(id))e.tagIds.push(id);}
+   byEntry.set(r.entryId,e);
+  }
+  const entries=[...byEntry.values()].filter(e=>e.pinned||e.tagIds.length>0);
+  return {revision:rev.results[0]?.revision??0,tags,entries};
  }
  async replace(viewerId,expectedRevision,input,guard) {
   identifier(viewerId);
@@ -55,15 +65,24 @@ export class PersonalOrganizationStore {
   // offline arrival never receives a fresh timestamp and a newer recorded
   // edit is never silently overwritten. Re-validate the merged document.
   const stamp=serverStamp(now);
-  const overlay=await overlayOrganizationWinners(this.#db,viewerId,validate(input),stamp);
-  const document=JSON.stringify(validate(overlay.document));
+  const valid=validate(input);
+  const overlay=await overlayOrganizationWinners(this.#db,viewerId,valid,stamp);
+  const final=validate(overlay.document);
+  const marker=`EXISTS(SELECT 1 FROM personal_organization po WHERE po.viewer_id=?1 AND po.operation=?2)`;
+  const tagsJson=JSON.stringify(valid.tags),upsertsJson=JSON.stringify(overlay.upserts);
+  // Few statements on purpose: tags and per-field rows are written set-based,
+  // so a save costs a fixed handful of queries however many pins or tags there are.
   const result=await this.#db.batch([
-   this.#db.prepare(`INSERT INTO personal_organization(viewer_id,revision,document,updated_at) SELECT ?1,0,'{"tags":[],"entries":[]}',?2 WHERE ${sessionGuard(3,2)} ON CONFLICT(viewer_id) DO NOTHING`).bind(viewerId,now,guardValue),
-   // The canonical CAS stamps a UNIQUE operation marker. Winner upserts test
-   // that exact marker inside the same batch, so a stale, rejected or racing
-   // CAS commits no winner at all (no revision probe, no commit-then-compensate).
-   this.#db.prepare(`UPDATE personal_organization SET revision=revision+1,document=?2,updated_at=?3,operation=?6 WHERE viewer_id=?1 AND revision=?4 AND ${sessionGuard(5,3)} AND NOT EXISTS(SELECT 1 FROM json_each(?2,'$.entries') p WHERE NOT ${ACCESS})`).bind(viewerId,document,now,expectedRevision,guardValue,stamp.operation),
-   ...overlay.upserts.map(u=>upsertStatement(this.#db,{ownerId:viewerId,entryId:u.entryId,field:u.field,value:u.value,editedAt:u.editedAt,device:stamp.device,operation:stamp.operation,recordedAt:now},{sql:'EXISTS(SELECT 1 FROM entries ex WHERE ex.entry_id=?2) AND EXISTS(SELECT 1 FROM personal_organization po WHERE po.viewer_id=?1 AND po.operation=?9)',bind:[stamp.operation]}))
+   this.#db.prepare(`INSERT INTO personal_organization(viewer_id,revision,updated_at) SELECT ?1,0,?2 WHERE ${sessionGuard(3,2)} ON CONFLICT(viewer_id) DO NOTHING`).bind(viewerId,now,guardValue),
+   // The CAS stamps a UNIQUE operation marker. Every write below tests that
+   // exact marker inside the same batch, so a stale, rejected or racing CAS
+   // commits nothing at all (no revision probe, no commit-then-compensate).
+   this.#db.prepare(`UPDATE personal_organization SET revision=revision+1,updated_at=?3,operation=?6 WHERE viewer_id=?1 AND revision=?4 AND ${sessionGuard(5,3)} AND NOT EXISTS(SELECT 1 FROM json_each(?2,'$.entries') p WHERE NOT ${ACCESS})`).bind(viewerId,JSON.stringify(final),now,expectedRevision,guardValue,stamp.operation),
+   // Tags the save no longer lists are deleted (a trigger removes their memberships), the rest are inserted or renamed.
+   this.#db.prepare(`DELETE FROM personal_tags WHERE viewer_id=?1 AND ${marker} AND NOT EXISTS(SELECT 1 FROM json_each(?3) t WHERE t.value->>'$.id'=personal_tags.tag_id)`).bind(viewerId,stamp.operation,tagsJson),
+   this.#db.prepare(`INSERT INTO personal_tags(viewer_id,tag_id,label) SELECT ?1,t.value->>'$.id',t.value->>'$.label' FROM json_each(?3) t WHERE ${marker} ON CONFLICT(viewer_id,tag_id) DO UPDATE SET label=excluded.label`).bind(viewerId,stamp.operation,tagsJson),
+   // Per-field rows. The entry must still exist, which is the foreign key that failed in production (#401).
+   this.#db.prepare(`INSERT INTO workspace_metadata_winners(owner_id,entry_id,field,value,edited_at,device,operation,recorded_at) SELECT ?1,u.value->>'$.entryId',u.value->>'$.field',CASE WHEN u.value->>'$.value' IN (1,'1','true') THEN 'true' ELSE 'false' END,u.value->>'$.editedAt',?4,?2,?5 FROM json_each(?3) u WHERE ${marker} AND EXISTS(SELECT 1 FROM entries ex WHERE ex.entry_id=u.value->>'$.entryId') ON CONFLICT(owner_id,entry_id,field) DO UPDATE SET value=excluded.value,edited_at=excluded.edited_at,device=excluded.device,operation=excluded.operation,recorded_at=excluded.recorded_at WHERE ${marker} AND ${NEWER}`).bind(viewerId,stamp.operation,upsertsJson,stamp.device,now)
   ]);
   return result[1].meta.changes>=1 ? {ok:true,revision:expectedRevision+1} : {ok:false};
  }
