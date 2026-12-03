@@ -63,7 +63,7 @@ export class PersonalOrganizationStore {
    // that exact marker inside the same batch, so a stale, rejected or racing
    // CAS commits no winner at all (no revision probe, no commit-then-compensate).
    this.#db.prepare(`UPDATE personal_organization SET revision=revision+1,document=?2,updated_at=?3,operation=?6 WHERE viewer_id=?1 AND revision=?4 AND ${sessionGuard(5,3)} AND NOT EXISTS(SELECT 1 FROM json_each(?2,'$.entries') p WHERE NOT ${ACCESS})`).bind(viewerId,document,now,expectedRevision,guardValue,stamp.operation),
-   ...overlay.upserts.map(u=>upsertStatement(this.#db,{ownerId:viewerId,entryId:u.entryId,field:u.field,value:u.value,editedAt:u.editedAt,device:stamp.device,operation:stamp.operation,recordedAt:now},{sql:'EXISTS(SELECT 1 FROM personal_organization po WHERE po.viewer_id=?1 AND po.operation=?9)',bind:[stamp.operation]}))
+   ...overlay.upserts.map(u=>upsertStatement(this.#db,{ownerId:viewerId,entryId:u.entryId,field:u.field,value:u.value,editedAt:u.editedAt,device:stamp.device,operation:stamp.operation,recordedAt:now},{sql:'EXISTS(SELECT 1 FROM entries ex WHERE ex.entry_id=?2) AND EXISTS(SELECT 1 FROM personal_organization po WHERE po.viewer_id=?1 AND po.operation=?9)',bind:[stamp.operation]}))
   ]);
   return result[1].meta.changes>=1 ? {ok:true,revision:expectedRevision+1} : {ok:false};
  }

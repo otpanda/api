@@ -84,3 +84,12 @@ test('a write succeeds when the realtime trigger adds its own row to the D1 chan
  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM realtime_outbox WHERE kind='account'").get().n,1);
  assert.deepEqual(await store.replace('owner',1,doc),{ok:false});
 });
+test('saving after a previously pinned entry was deleted does not hit a foreign key failure',async()=>{
+ const {db,store}=setup();
+ db.sqlite.prepare("INSERT INTO entries(entry_id,owner_id,service_id,label,created_at) VALUES ('gone','owner','service','Gone',?)").run(NOW);
+ const both={tags:doc.tags,entries:[{entryId:'entry',pinned:false,tagIds:[]},{entryId:'gone',pinned:true,tagIds:['tag']}]};
+ assert.deepEqual(await store.replace('owner',0,both),{ok:true,revision:1});
+ db.sqlite.prepare("DELETE FROM entries WHERE entry_id='gone'").run();
+ assert.deepEqual(await store.replace('owner',1,doc),{ok:true,revision:2});
+ assert.deepEqual(await store.read('owner'),{revision:2,...doc});db.sqlite.close();
+});
