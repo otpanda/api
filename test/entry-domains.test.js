@@ -44,3 +44,13 @@ test('shared viewer extras are private and hidden after revocation',async()=>{co
  assert.equal((await f.run('',{entryId:f.entryId,domains:['again.test']},run(other.access))).status,404);
  f.db.sqlite.prepare('DELETE FROM entries WHERE entry_id=?').run(f.entryId);assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM entry_domain_associations').get().n,0);
  }finally{f.db.sqlite.close();}});
+
+test('saving a shorter list or an empty list replaces the old one and keeps the association',async()=>{const f=await fx();try{
+ const opts={token:f.android.access},get=async()=>(await(await f.run('',null,{...opts,method:'GET'})).json()).associations;
+ assert.equal((await f.run('',{entryId:f.entryId,domains:['a.test','b.test','c.test']},opts)).status,200);
+ assert.equal((await f.run('',{entryId:f.entryId,domains:['b.test']},opts)).status,200);
+ assert.deepEqual(await get(),[{entryId:f.entryId,domains:['b.test']}]);
+ assert.equal((await f.run('',{entryId:f.entryId,domains:[]},opts)).status,200);
+ assert.deepEqual(await get(),[{entryId:f.entryId,domains:[]}]);
+ assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM entry_domain_values').get().n,0);
+ }finally{f.db.sqlite.close();}});
