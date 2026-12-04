@@ -5,7 +5,7 @@ const apply=(db,files)=>{for(const f of files){db.exec('BEGIN');try{db.exec(read
 test('0060 dedupes pre-existing duplicate routes (oldest stays, NULL-safe) and then enforces uniqueness; 0054/0061 apply on top',()=>{
  const db=new DatabaseSync(':memory:'),files=readdirSync(dir).sort();
  apply(db,files.filter(f=>f<'0060'));
- db.exec('PRAGMA foreign_keys=OFF');
+ db.exec('PRAGMA foreign_keys=OFF');db.exec("INSERT INTO services(service_id,name) VALUES('svc','S')");
  const cols=db.prepare("PRAGMA table_info(service_routes)").all().map(c=>c.name);
  const ins=db.prepare('INSERT INTO service_routes(route_id,owner_id,service_id,source_id,origin_kind,origin_value,entry_id,account_hint) VALUES(?,?,?,?,?,?,?,?)');
  // identical (entry NULL, hint NULL) x3, identical with entry/hint x2, and one distinct row
@@ -24,7 +24,7 @@ test('0060 dedupes pre-existing duplicate routes (oldest stays, NULL-safe) and t
 
 test('0062 backfill: rules of an already revoked source are paused and its previews deleted; a live source is untouched; later reconnect keeps them paused',()=>{
  const db=new DatabaseSync(':memory:'),files=readdirSync(dir).sort();
- apply(db,files.filter(f=>f<'0062'));db.exec('PRAGMA foreign_keys=OFF');
+ apply(db,files.filter(f=>f<'0062'));db.exec('PRAGMA foreign_keys=OFF');db.exec("INSERT INTO services(service_id,name) VALUES('svc','S')");
  db.exec("INSERT INTO sources(source_id,owner_id,kind,label,created_at,revoked_at) VALUES('dead','o','gmail','d',0,5),('live','o','gmail','l',0,NULL)");
  const ins=db.prepare('INSERT INTO service_routes(route_id,owner_id,service_id,source_id,origin_kind,origin_value,entry_id,created_at) VALUES(?,?,?,?,?,?,?,0)');
  ins.run('r-dead','o','svc','dead','email_address','a@y.test','e1');ins.run('r-live','o','svc','live','email_address','a@y.test','e1');ins.run('fence-dead','o','svc','dead','email_address','f@y.test',null);ins.run('fence-live','o','svc','live','email_address','f@y.test',null);
