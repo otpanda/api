@@ -19,6 +19,7 @@ export {RealtimeHub} from './realtime-hub.js';
 import {realtimeConfiguration} from './browser-worker-adapter.js';
 import {canonicalAccountEmail} from './account-identity.js';
 import {json} from './sessions.js';
+import {logRequest} from './request-log.js';
 import {appFailure} from './silent-bridge.js';
 import {createGmailCollectionHost,gmailDevEnabled} from './gmail-source-runtime.js';
 await warmStartup();
@@ -51,8 +52,12 @@ export function createAuthOnlyWorker({fetchImpl=(...args)=>globalThis.fetch(...a
  };
   const gmail=createGmailCollectionHost({fetchImpl,clock,resolveTrustedIngress:resolveCloudflareDirectIngress});
  const browser=createBrowserWorkerAdapter({resolveTrustedIngress:resolveCloudflareDirectIngress,fetchImpl,clock,signupAllowed});
- return {
-  async fetch(request,env,ctx) {
+ const worker={
+  fetch(request,env,ctx){return logRequest(request,()=>route(request,env,ctx));},
+  async scheduled(event,env,ctx){return schedule(event,env,ctx);},
+ };
+ return worker;
+ async function route(request,env,ctx) {
    const url=new URL(request.url);
    if(url.origin!==API)return json({error:'not_found'},404);
    // Stage must be deliberate; no flag value can widen the route list.
@@ -81,8 +86,8 @@ export function createAuthOnlyWorker({fetchImpl=(...args)=>globalThis.fetch(...a
    // their status, so this changes presentation, never authentication decisions.
    if(request.method==='GET'&&['/auth/restore','/auth/device/logout','/auth/login/start','/auth/login/complete','/auth/signup/app'].includes(url.pathname)&&result.status>=400)return appFailure(url.searchParams.get('state')??'',url.pathname==='/auth/device/logout'?'logout-incomplete':'restart');
    return result;
-  },
-  async scheduled(event,env,ctx) {
+ }
+  async function schedule(event,env,ctx) {
    if(env?.DEPLOYMENT_STAGE!=='auth-only'||!env.DB?.prepare)return;
    // Realtime delivery runs in its OWN cron invocation (its own 50 query allowance), never next to the identity cleanup.
    if(event?.cron===REALTIME_CRON){
@@ -97,7 +102,6 @@ export function createAuthOnlyWorker({fetchImpl=(...args)=>globalThis.fetch(...a
    // then log counts only (no ids, addresses or codes) when anything is dead.
    const work=(async()=>{await expireRecoveryCodeJobs({db:env.DB,clock}).catch(()=>{});const h=await recoveryDeliveryHealth({db:env.DB,clock}).catch(()=>undefined);if(h&&(h.deadNotifications||h.deadCodeJobs))console.warn('recovery-delivery-attention',JSON.stringify(h));return Promise.all([cleanupIdentity({db:env.DB,clock,limit:100}),env.BREVO_API_KEY?deliverRecoveryNotifications({db:env.DB,clock,deliver:createRecoveryNotificationDelivery({apiKey:env.BREVO_API_KEY,senderEmail:env.BREVO_SENDER_EMAIL,replyToEmail:env.BREVO_REPLY_TO_EMAIL}),limit:10}):undefined,env.BREVO_API_KEY?(async()=>{try{await drainRecoveryCodeJobs({db:env.DB,clock,cipher:new CodeCipher(await importBrowserKeyring(env)),deliver:createRecoveryMailDelivery({apiKey:env.BREVO_API_KEY,senderEmail:env.BREVO_SENDER_EMAIL,replyToEmail:env.BREVO_REPLY_TO_EMAIL}),limit:10});}catch{}})():undefined]);})();
    if(ctx?.waitUntil)ctx.waitUntil(work);else await work;
-  },
- };
+ }
 }
 export default createAuthOnlyWorker();
