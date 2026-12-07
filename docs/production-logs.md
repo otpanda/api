@@ -5,10 +5,10 @@ Short runbook. No secrets live here.
 ## What is logged
 - Workers Logs is on for the `otpanda-api` Worker (see `observability` in `wrangler.jsonc`). Free plan: 0.5 GB of log data per day, no charge. Over that, new events are not stored until 00:00 UTC.
 - Only our own `console.*` lines are stored. Invocation logs are off, so request URLs, headers, query strings and cookies are never stored. Keep it that way: never log tokens, codes, session values or request bodies.
-- Every request writes one JSON line (`src/request-log.js`, except `/health` and `/ready`): `{"req":"<route>","method":"POST","status":403,"client":"web","auth":"forbidden","reason":"forbidden","ms":12}`.
+- Every request writes one JSON line (`src/request-log.js`, except `/health` and `/ready`): `{"req":"<route>","method":"POST","status":403,"client":"web","gate":"forbidden","reason":"forbidden","ms":12}`.
   - `req` is the fixed route path, or `unmatched` for any 404 or unrecognised path (the path itself is never stored).
   - `client` is `web`, `extension`, `no_origin` (Android and desktop send no Origin header) or `other_origin`.
-  - `auth` is `none`, `bearer_accepted_or_not_checked`, `no_token` (401, no bearer), `bad_token_or_kind_mismatch` (401, bearer sent), `origin_refused`, `forbidden` or `reauthenticate`. It is derived from the status and the presence of a bearer header; the token itself is never read.
+  - `gate` is the auth outcome (named `gate` because the Cloudflare dashboard masks any field called `auth` as `********`): `none`, `bearer_accepted_or_not_checked`, `no_token` (401, no bearer), `bad_token_or_kind_mismatch` (401, bearer sent), `origin_refused`, `forbidden` or `reauthenticate`. It is derived from the status and the presence of a bearer header; the token itself is never read.
   - `reason` appears on every 4xx/5xx: our own error code (`error`, or `error/code` when a phase code exists), `non_json_<status>`, or `unhandled:<ErrorName>` for an exception (status 500).
   - Never logged: tokens, codes, seeds, request or response bodies, emails, IP addresses, user agents, device or credential ids, query strings. There is no per-user id in the line.
   - Size: about 150 bytes a line, so the free 0.5 GB/day cap holds up to roughly 3 million requests a day.
