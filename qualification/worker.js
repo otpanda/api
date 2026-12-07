@@ -2,7 +2,7 @@
 import {createIdentityRuntime} from '../src/identity-runtime.js';
 import {importBrowserKeyring} from '../src/browser-keyring.js';
 import fixture from './fixture.json';
-const policy={entryCap:5,budget:100,minPeriod:20,maxPeriod:86400,maxWindow:600,minUsefulWindow:60};
+const policy={entryCap:10,budget:100,minPeriod:20,maxPeriod:86400,maxWindow:600,minUsefulWindow:60};
 let app,queryCount=0;
 let isolateId,requestOrdinal=0;
 function counted(db){
