@@ -11,7 +11,7 @@
     "CONTEXT_RETENTION_DAYS": "30",
     "ACTIVE_KEY_ID": "synthetic",
     "ENCRYPTION_KEYRING": "[{\"id\":\"synthetic\",\"key\":\"CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws\"}]",
-    "TOTP_BATCH_CONFIGURATION": "{\"horizonPolicy\":{\"entryCap\":3,\"budget\":100,\"minPeriod\":20,\"maxPeriod\":86400,\"maxWindow\":600,\"minUsefulWindow\":60},\"ratePerMinute\":24,\"minRemainingMs\":1000}"
+    "TOTP_BATCH_CONFIGURATION": "{\"horizonPolicy\":{\"entryCap\":10,\"budget\":100,\"minPeriod\":20,\"maxPeriod\":86400,\"maxWindow\":600,\"minUsefulWindow\":60},\"ratePerMinute\":24,\"minRemainingMs\":1000}"
   },
   "d1_databases": [
     {
