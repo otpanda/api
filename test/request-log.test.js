@@ -10,7 +10,7 @@ async function run(request,response,extra){const lines=[];const out=await logReq
 test('one line per request carries route method status client auth reason and duration',async()=>{
  let t=0;const {lines,out}=await run(req('/v1/manage/sharing/invite',{headers:{origin:APP,authorization:'Bearer '+SECRETS[0]},body:JSON.stringify({email:SECRETS[2],code:SECRETS[1],deviceId:SECRETS[4]})}),Response.json({error:'forbidden'},{status:403}),{now:()=>(t+=7)});
  assert.equal(out.status,403);assert.deepEqual(await out.json(),{error:'forbidden'});
- assert.equal(lines.length,1);assert.deepEqual(JSON.parse(lines[0]),{req:'/v1/manage/sharing/invite',method:'POST',status:403,client:'web',auth:'forbidden',reason:'forbidden',ms:7});
+ assert.equal(lines.length,1);assert.deepEqual(JSON.parse(lines[0]),{req:'/v1/manage/sharing/invite',method:'POST',status:403,client:'web',gate:'forbidden',reason:'forbidden',ms:7});
  for(const s of SECRETS)assert.ok(!lines[0].includes(s),s);
 });
 test('auth outcomes are fixed labels',()=>{

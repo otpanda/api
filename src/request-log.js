@@ -49,7 +49,7 @@ export async function logRequest(request, run, { log = line => console.log(line)
       const status = thrown ? 500 : response.status;
       const reason = thrown ? 'unhandled:' + String(thrown?.name ?? 'Error').replace(/[^A-Za-z0-9_]/g, '').slice(0, 40) : await reasonOf(response);
       const route = status === 404 || !SAFE_ROUTE.test(url.pathname) ? 'unmatched' : url.pathname;
-      log(JSON.stringify({ req: route, method: request.method, status, client: kind, auth: authOutcome({ kind, status, hasBearer, reason }), ...(reason ? { reason } : {}), ms: now() - started }));
+      log(JSON.stringify({ req: route, method: request.method, status, client: kind, gate: authOutcome({ kind, status, hasBearer, reason }), ...(reason ? { reason } : {}), ms: now() - started }));
     } catch { /* logging must never change a response */ }
   }
   if (thrown) throw thrown;
