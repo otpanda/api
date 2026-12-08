@@ -30,7 +30,7 @@ test('web describes itself: closed enums, name must be null, shown in status, re
  assert.deepEqual(Object.keys(w).sort(),['browser','clientKind','createdAt','current','id','lastUsedAt','name','os']);
  const other=s.find(x=>x.id!==f.webId);assert.deepEqual([other.browser,other.os,other.name],[null,null,null],'undescribed sessions show nulls');
  assert.equal((await f.call(h,f.web,{browser:'chrome',os:'windows',name:null},{origin:APP})).status,200);w=(await f.list(f.webId)).find(x=>x.id===f.webId);assert.deepEqual([w.browser,w.os],['chrome','windows']);
- assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM device_session_info').get().n,1);
+ assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM device_session_info').get().n,2,'the web row plus the android session\'s unknown row');
  for(const b of [{browser:'firefox',os:'linux',name:'Abraham PC'},{browser:'netscape',os:'linux',name:null},{browser:'firefox',os:'beos',name:null},{browser:'firefox',os:'linux'},{browser:'firefox',os:'linux',name:null,x:1},{browser:5,os:'linux',name:null},'{bad',[]])assert.equal((await f.call(h,f.web,b,{origin:APP})).status,400,JSON.stringify(b));
  assert.equal((await f.call(h,f.web,{browser:null,os:null,name:null},{origin:APP})).status,200,'all-null is allowed');
  assert.equal((await f.call(h,f.web,{browser:'firefox',os:'linux',name:null},{origin:APP,ct:'text/plain'})).status,400);
@@ -39,8 +39,8 @@ test('web describes itself: closed enums, name must be null, shown in status, re
  f.db.sqlite.close();});
 test('native describes with the device name: only with the flag on, no Origin, android token, no browser; web token cannot, android cannot use web Origin',async()=>{
  const f=await fixture(),on=f.host(true),off=f.host(false),ok={browser:null,os:'android',name:"Abraham's Pixel 8a"};
- assert.equal((await f.call(off,f.android,ok)).status,403,'flag off: no-Origin refused');assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM device_session_info').get().n,0);
- assert.equal((await f.call(on,f.android,ok)).status,200);const a=(await f.list(f.androidId)).find(x=>x.id===f.androidId);assert.deepEqual([a.clientKind,a.browser,a.os,a.name],['android',null,'android',"Abraham's Pixel 8a"]);
+ assert.equal((await f.call(off,f.android,ok)).status,403,'flag off: no-Origin refused');assert.deepEqual({...f.db.sqlite.prepare('SELECT browser,os,name FROM device_session_info WHERE device_id=?').get(f.androidId)},{browser:null,os:null,name:null},'created unknown by the trigger, untouched by a refused call');
+ assert.equal((await f.call(on,f.android,ok)).status,200);const a=(await f.list(f.androidId)).find(x=>x.id===f.androidId);assert.deepEqual([a.clientKind,a.browser,a.os,a.name],['android',null,null,"Abraham's Pixel 8a"],'only the name changes: the OS is the sign-in report, immutable here');
  assert.equal((await f.call(on,f.android,{...ok,browser:'chrome'})).status,400,'native session carries no browser');
  assert.equal((await f.call(on,f.android,{...ok,name:'a'.repeat(61)})).status,400);assert.equal((await f.call(on,f.android,{...ok,name:'x\u0000y'})).status,400);
  assert.equal((await f.call(on,f.android,{...ok,name:'  '})).status,400);assert.equal((await f.call(on,f.android,{...ok,name:null})).status,200);

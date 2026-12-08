@@ -18,7 +18,7 @@ function seed(sqlite) {
   run("INSERT INTO browser_exchanges(exchange_id,secret_digest,device_id,challenge,redirect_uri,created_at,expires_at) VALUES('be1',?,'dev1',?,'r',?,?)", H, CH, NOW, NOW + 1);
   run("INSERT INTO device_access_handles(handle_id,secret_digest,device_id,created_at,expires_at,lineage_id) VALUES('h1',?,'dev1',?,?,'lin1')", H, NOW, NOW + 1);
   run("INSERT INTO device_refresh_handles(handle_id,secret_digest,device_id,created_at,used_at) VALUES('rh1',?,'dev1',?,NULL)", H, NOW);
-  run("INSERT INTO device_session_info(device_id,owner_id,browser,os,name) VALUES('dev1','owner','chrome','android','d')");
+  run("INSERT OR REPLACE INTO device_session_info(device_id,owner_id,browser,os,name) VALUES('dev1','owner','chrome','android','d')");
   run("INSERT INTO enrolled_approvals(change_id,owner_id,generation,kind,target,target_jwk,requester_device_id,requester_label,created_at,expires_at) VALUES('ea1','owner',0,'passkey-add',NULL,NULL,'dev1',NULL,?,?)", NOW, NOW + 1);
   run("INSERT INTO google_enrollment_grants(grant_id,secret_digest,owner_id,device_id,generation,issuer,subject,created_at,expires_at,consumed_at) VALUES('g1',?,'owner','dev1',0,'i','s',?,?,NULL)", H, NOW, NOW + 1);
   run("INSERT INTO native_challenges(challenge_id,secret_digest,device_id,purpose,created_at,expires_at,used_at,receipt) VALUES('nc1',?,'dev1','renew',?,?,NULL,NULL)", H, NOW, NOW + 1);

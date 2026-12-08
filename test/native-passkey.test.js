@@ -113,3 +113,13 @@ test('credential revoked after verification: issuePasskey writes no device, key 
  for(const t of Object.keys(before))assert.equal((await f.db.prepare(`SELECT count(*) n FROM ${t}`).first()).n,before[t],t+' unchanged after refused issue');
  assert.equal(await f.native.issuePasskey({proof:{...proof,purpose:'step-up'},renewalKey:key}),undefined);
 });
+test('passkey complete takes an optional platform report: stored with the session, malformed is a 400 that spends nothing, begin takes none',async()=>{
+ const f=await fixture(),key=await newKey(),info=id=>f.db.prepare('SELECT browser,os,name FROM device_session_info WHERE device_id=?1').bind(id).first();
+ let b=await begin(f,key);
+ for(const platform of [{browser:null,os:'ios',name:'x'},{browser:'chrome',os:'android',name:null},{os:'android'},'android'])
+  assert.equal((await f.post('/auth/native/passkey/complete',{renewal_key:key,token:b.token,response:f.assertion(b.options.challenge),platform})).status,400,JSON.stringify(platform));
+ const ok=await f.post('/auth/native/passkey/complete',{renewal_key:key,token:b.token,response:f.assertion(b.options.challenge),platform:{browser:null,os:'android',name:'Pixel 8a'}});
+ assert.equal(ok.status,200,'the token was not spent by the refused attempts');const d=await ok.json();
+ assert.deepEqual({...await info(d.device_id)},{browser:null,os:'android',name:'Pixel 8a'});
+ assert.equal((await f.post('/auth/native/passkey/begin',{renewal_key:key,platform:{browser:null,os:'android',name:null}})).status,400);
+});
