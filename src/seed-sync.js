@@ -5,6 +5,7 @@
 import {hashText,takeRateLimit} from './sessions.js';
 import {generateAccessToken,parseAccessToken,digestSecret,digestToHex,base64urlEncode,base64urlDecode} from './tokens.js';
 import {importDevicePublicKey} from './device-key-proof.js';
+import {secretHash} from './seed-sync-signin.js';
 import {verifySeedSyncProof,PROOF_TTL} from './seed-sync-proof.js';
 import {importClientEphemeral,sealBatch,sha256Hex} from './seed-sync-seal.js';
 import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
@@ -100,16 +101,16 @@ export class SeedSync {
    return {keyId:row.key_id};
   }catch(e){return;}
  }
- // Enrollment with the grant a passkey sign-in left for THIS session (seed-sync-signin.js): the passkey ceremony already authorized this exact key,
+ // Enrollment with the grant a passkey sign-in left for THIS session (seed-sync-signin.js): the passkey ceremony authorized whoever holds the secret whose hash it carried,
  // so no second step-up. The grant is consumed first, atomically (one use); the key still signs the one-use challenge at enrollFinish, whose guards
  // (live session, active credential, key cap, install fence) are unchanged.
- async enrollBeginWithGrant({user,installId,keyId,publicJwk,grant}){
+ async enrollBeginWithGrant({user,installId,keyId,publicJwk,grant,secret}){
   try{
    if(!installOk(installId)||!keyIdOk(keyId))return;
-   const g=parseAccessToken(grant);if(!g)return;
+   const g=parseAccessToken(grant),sh=await secretHash(secret);if(!g||!sh)return;
    const action=await seedSyncEnrollAction({ownerId:user.ownerId,installId,keyId,publicJwk,generation:user.generation}),now=this.now(),digest=await hashText(keyText(publicJwk));
    if(await this.db.prepare('SELECT 1 x FROM seed_sync_keys WHERE (owner_id=?1 AND public_key_digest=?2) OR key_id=?3').bind(user.ownerId,digest,keyId).first())return;
-   const claim=await this.db.prepare(`UPDATE seed_sync_signin_grants SET consumed_at=?1 WHERE grant_id=?2 AND secret_digest=?3 AND device_id=?4 AND owner_id=?5 AND generation=?6 AND install_id=?7 AND key_id=?8 AND public_key_digest=?9 AND consumed_at IS NULL AND created_at<=?1 AND expires_at>?1 AND ${SESSION('?4','?5','?6','?1')} RETURNING credential_id`).bind(now,g.tokenId,digestToHex(await digestSecret(g.secret)),user.deviceId,user.ownerId,user.generation,installId,keyId,digest).first();
+   const claim=await this.db.prepare(`UPDATE seed_sync_signin_grants SET consumed_at=?1,key_id=?8 WHERE grant_id=?2 AND secret_digest=?3 AND device_id=?4 AND owner_id=?5 AND generation=?6 AND secret_hash=?9 AND consumed_at IS NULL AND created_at<=?1 AND expires_at>?1 AND ${SESSION('?4','?5','?6','?1')} RETURNING credential_id`).bind(now,g.tokenId,digestToHex(await digestSecret(g.secret)),user.deviceId,user.ownerId,user.generation,installId,keyId,sh).first();
    if(!claim)return;
    const c=await this.#issue({purpose:'seed-sync-enroll',ownerId:user.ownerId,keyId,deviceId:user.deviceId,installId,generation:user.generation,actionDigest:action,publicJwk:keyText(publicJwk),credentialId:claim.credential_id});
    return c?{token:c.token,challenge:{ownerId:user.ownerId,keyId,installId,generation:user.generation,challenge:c.nonce,actionDigest:action,expiresAt:c.expiresAt}}:undefined;

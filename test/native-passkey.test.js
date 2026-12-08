@@ -130,8 +130,8 @@ test('passkey complete takes an optional platform report: stored with the sessio
 // Passkey sign-in that enrolls the offline key: the key is bound into the passkey challenge, the sign-in leaves one single-use grant for its
 // own session, the grant stands in for the passkey step-up, and revoking the session revokes the key.
 const hex16=()=>[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');
-async function deviceKey(){const kp=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']),j=await crypto.subtle.exportKey('jwk',kp.publicKey);return {kp,jwk:{kty:j.kty,crv:j.crv,x:j.x,y:j.y},installId:'i'.repeat(22),keyId:hex16()};}
-const enrollBody=k=>({installId:k.installId,keyId:k.keyId,publicJwk:k.jwk});
+async function deviceKey(){const kp=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']),j=await crypto.subtle.exportKey('jwk',kp.publicKey);const secret=base64urlEncode(crypto.getRandomValues(new Uint8Array(32))),secretHash=base64urlEncode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(secret))));return {kp,jwk:{kty:j.kty,crv:j.crv,x:j.x,y:j.y},installId:'i'.repeat(22),keyId:hex16(),secret,secretHash};}
+const enrollBody=k=>({secretHash:k.secretHash});
 async function signInEnrolling(f,key,k,over={}){
  const b=await (await f.post('/auth/native/passkey/begin',{renewal_key:key,enroll:enrollBody(k)})).json();
  return f.post('/auth/native/passkey/complete',{renewal_key:key,token:b.token,response:f.assertion(b.options.challenge),enroll:over.enroll??enrollBody(k)});
@@ -148,11 +148,11 @@ test('passkey sign-in with a device key: one grant per session, key bound into t
  assert.equal(d.seed_enroll_grant_expires_at-NOW,120000);
  const user=userOf(f,d),args={user,installId:k.installId,keyId:k.keyId,publicJwk:k.jwk};
  assert.equal(await svc.enrollBeginWithGrant({...args,grant:'otpda_'+'A'.repeat(48)}),undefined,'unknown grant');
- assert.equal(await svc.enrollBeginWithGrant({...args,keyId:hex16(),grant:d.seed_enroll_grant}),undefined,'a different key id cannot use the grant');
- const other=await deviceKey();assert.equal(await svc.enrollBeginWithGrant({...args,publicJwk:other.jwk,grant:d.seed_enroll_grant}),undefined,'a different key cannot use the grant');
- assert.equal(await svc.enrollBeginWithGrant({...args,user:{...user,deviceId:'other-device'},grant:d.seed_enroll_grant}),undefined,'another session cannot use it');
- const c=await svc.enrollBeginWithGrant({...args,grant:d.seed_enroll_grant});assert.ok(c,'the matching key and session enroll');
- assert.equal(await svc.enrollBeginWithGrant({...args,grant:d.seed_enroll_grant}),undefined,'single use');
+ assert.equal(await svc.enrollBeginWithGrant({...args,grant:d.seed_enroll_grant,secret:(await deviceKey()).secret}),undefined,'a wrong secret cannot use the grant');
+  assert.equal(await svc.enrollBeginWithGrant({...args,grant:d.seed_enroll_grant}),undefined,'no secret');
+ assert.equal(await svc.enrollBeginWithGrant({...args,user:{...user,deviceId:'other-device'},grant:d.seed_enroll_grant,secret:k.secret}),undefined,'another session cannot use it');
+ const c=await svc.enrollBeginWithGrant({...args,grant:d.seed_enroll_grant,secret:k.secret});assert.ok(c,'the matching key and session enroll');
+ assert.equal(await svc.enrollBeginWithGrant({...args,grant:d.seed_enroll_grant,secret:k.secret}),undefined,'single use');
  const sig=base64urlEncode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},k.kp.privateKey,seedSyncProofMessage('seed-sync-enroll',c.challenge))));
  assert.deepEqual(await svc.enrollFinish({user,token:c.token,signature:sig}),{keyId:k.keyId});
  const row=await f.db.prepare('SELECT enrolled_device_id,revoked_at FROM seed_sync_keys WHERE key_id=?1').bind(k.keyId).first();
@@ -167,14 +167,14 @@ test('passkey sign-in grant: swapping the key between begin and complete fails t
  const f=await fixture(),key=await newKey(),k=await deviceKey(),other=await deviceKey(),svc=await seedSync(f);
  assert.equal((await signInEnrolling(f,key,k,{enroll:enrollBody(other)})).status,401,'a different key at complete is a different challenge binding');
  assert.equal((await f.post('/auth/native/passkey/begin',{renewal_key:key,enroll:{...enrollBody(k),extra:1}})).status,400);
- assert.equal((await f.post('/auth/native/passkey/begin',{renewal_key:key,enroll:{...enrollBody(k),keyId:'nothex'}})).status,400);
- assert.equal((await f.post('/auth/native/passkey/begin',{renewal_key:key,enroll:{...enrollBody(k),publicJwk:{kty:'EC'}}})).status,400);
+ assert.equal((await f.post('/auth/native/passkey/begin',{renewal_key:key,enroll:{secretHash:'short'}})).status,400);
+ assert.equal((await f.post('/auth/native/passkey/begin',{renewal_key:key,enroll:{}})).status,400);
  const plain=await begin(f,key),p=await f.post('/auth/native/passkey/complete',{renewal_key:key,token:plain.token,response:f.assertion(plain.options.challenge)});
  const pd=await p.json();assert.equal(pd.seed_enroll_grant,undefined,'no device key sent: no grant');
  assert.equal((await f.db.prepare('SELECT count(*) n FROM seed_sync_signin_grants').first()).n,0);
  const k2=await deviceKey(),r=await signInEnrolling(f,await newKey(),k2),d=await r.json();
  f.setNow(NOW+120001);const late=new SeedSync({db:f.db,cipher:svc.cipher,clock:()=>NOW+120001});
- assert.equal(await late.enrollBeginWithGrant({user:userOf(f,d),installId:k2.installId,keyId:k2.keyId,publicJwk:k2.jwk,grant:d.seed_enroll_grant}),undefined,'expired');
+ assert.equal(await late.enrollBeginWithGrant({user:userOf(f,d),installId:k2.installId,keyId:k2.keyId,publicJwk:k2.jwk,grant:d.seed_enroll_grant,secret:k2.secret}),undefined,'expired');
 });
 test('passkey begin and complete refuse a platform or enroll key in the wrong place',async()=>{
  const f=await fixture(),key=await newKey();
