@@ -129,10 +129,12 @@ export class NativeSessionService{
  // Provider (Google) native device. The identity link, generation and "extra verification" gate are re-checked inside the write;
  // a protected owner (new_device_verification) is refused so the browser flow, which can verify, must be used.
  // recognition: {id,digest} presented by this install (same recognized_browsers row web uses). newRecognition: {id,digest} to record in the same batch.
- async issueProvider({ownerId,generation,issuer,subject,renewalKey,recognition,newRecognition,strong=false,pending,platform=UNKNOWN_PLATFORM}){
+ async issueProvider({ownerId,generation,issuer,subject,renewalKey,recognition,newRecognition,strong=false,pending,platform=UNKNOWN_PLATFORM,enroll}){
   if(this.kind!=='android'||!await importRenewalKey(renewalKey)||typeof ownerId!=='string'||!Number.isSafeInteger(generation)||typeof issuer!=='string'||typeof subject!=='string')return undefined;
   const at=this.now(),dev=generateAccessToken().tokenId,access=generateAccessToken(),hash=digestToHex(await digestSecret(access.secret));
   const link=`(SELECT g.identity_id FROM provider_identities g WHERE g.issuer=?7 AND g.subject=?8 AND g.owner_id=?2 AND g.revoked_at IS NULL)`;
+  // Offline-code key only (never an approver key): the grant exists only if the session row above went in, i.e. only after the extra-verification gate.
+  const grant=enroll?await grantStatement(this.db,{deviceId:dev,ownerId,generation,credentialId:null,enroll,now:at}):undefined;
   const results=await this.db.batch([
    this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,credential_id,provider_identity_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?1,?2,NULL,${link},?4,'${this.kind}',?5,?5,?6 WHERE ${link} IS NOT NULL AND EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=?2 AND s.generation=?4) AND (SELECT count(*) FROM device_sessions WHERE owner_id=?2 AND revoked_at IS NULL AND expires_at>?5)<${MAX_DEVICES} AND (${strong===true?'1=1 OR ':''}${protectionGuard({owner:'?2',gen:'?4',link,recId:'?9',recDigest:'?10',pendId:'?11',pendDigest:'?12',challenge:'?13',binding:'?14',now:'?5'})})`).bind(dev,ownerId,null,generation,at,at+IDLE,issuer,subject,recognition?.id??'',recognition?.digest??'',pending?.id??'',pending?.digest??'',pending?.challenge??'',pending?.binding??''),
    this.db.prepare('INSERT INTO native_keys (device_id,public_key,created_at) SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?1)').bind(dev,renewalKey,at),
@@ -140,9 +142,10 @@ export class NativeSessionService{
    this.db.prepare('INSERT INTO recognized_browsers (recognition_id,secret_digest,owner_id,provider_identity_id,generation,created_at) SELECT ?1,?2,d.owner_id,d.provider_identity_id,d.generation,?4 FROM device_sessions d WHERE length(?1)>0 AND d.device_id=?3 AND d.provider_identity_id IS NOT NULL AND EXISTS(SELECT 1 FROM device_access_handles WHERE device_id=?3)').bind(newRecognition?.id??'',newRecognition?.digest??'',dev,at),
    this.db.prepare('UPDATE pending_logins SET consumed_at=?2 WHERE pending_id=?1 AND secret_digest=?3 AND consumed_at IS NULL AND approved_at IS NOT NULL AND EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?4)').bind(pending?.id??'',at,pending?.digest??'',dev),
    platformStatement(this.db,dev,ownerId,platform),
+   ...(grant?[grant.statement]:[]),
   ]);
   if(results[2].meta.changes<1)return undefined;
-  return {deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE,recorded:!!newRecognition&&results[3].meta.changes>=1};
+  return {deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE,recorded:!!newRecognition&&results[3].meta.changes>=1,...(grant&&results[results.length-1].meta.changes>=1?{seedEnrollGrant:grant.token,seedEnrollGrantExpiresAt:grant.expiresAt}:{})};
  }
  // Passkey native device: proof comes from a just-verified discoverable assertion (<=120 s). Credential, generation and device cap are
  // re-checked inside the write. A passkey is itself a strong method, so the extra-verification gate does not apply.
