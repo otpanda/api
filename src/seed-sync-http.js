@@ -5,7 +5,7 @@ import {json,takeRateLimit,hashText} from './sessions.js';
 import {createDeviceSessionAuth} from './device-session-auth.js';
 import {seedSyncEnrollAction,seedSyncEnrollBinding} from './seed-sync.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',NS={'Cache-Control':'no-store'},BASE='/v1/manage/seed-sync/';
-const KEYS={'stepup-begin':['installId','keyId','publicJwk'],'enroll-begin':['installId','keyId','publicJwk','response','token'],'enroll-finish':['signature','token'],'snapshot-begin':['epoch','keyId'],'snapshot-finish':['signature','token'],'batch-begin':['entries','ephemeralKey','epoch','keyId'],'batch-finish':['signature','token'],'status-begin':['keyId'],'status-finish':['signature','token'],'revoke-begin':['keyId'],'revoke-finish':['signature','token'],list:[],context:[]};
+const KEYS={'stepup-begin':['installId','keyId','publicJwk'],'enroll-begin':['installId','keyId','publicJwk','response','token'],'enroll-finish':['signature','token'],'enroll-grant-begin':['grant','installId','keyId','publicJwk'],'snapshot-begin':['epoch','keyId'],'snapshot-finish':['signature','token'],'batch-begin':['entries','ephemeralKey','epoch','keyId'],'batch-finish':['signature','token'],'status-begin':['keyId'],'status-finish':['signature','token'],'revoke-begin':['keyId'],'revoke-finish':['signature','token'],list:[],context:[]};
 const MAX_BYTES={'enroll-begin':16384};
 export function createSeedSyncHttp({db,sessions,service,passkeys,clock=Date.now}={}){
  const auth=createDeviceSessionAuth({sessions,native:true});
@@ -27,7 +27,7 @@ export function createSeedSyncHttp({db,sessions,service,passkeys,clock=Date.now}
    let b;try{b=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return json({error:'invalid_request'},400,NS);}
    if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).sort().join(',')!==KEYS[op].join(','))return json({error:'invalid_request'},400,NS);
    const s=v=>typeof v==='string'&&v.length<=512,obj=v=>v&&typeof v==='object'&&!Array.isArray(v);
-   const shape={installId:s,token:s,signature:s,keyId:s,reason:s,ephemeralKey:s,publicJwk:obj,response:obj,entries:Array.isArray,epoch:Number.isSafeInteger};
+   const shape={grant:s,installId:s,token:s,signature:s,keyId:s,reason:s,ephemeralKey:s,publicJwk:obj,response:obj,entries:Array.isArray,epoch:Number.isSafeInteger};
    if(!Object.entries(b).every(([k,v])=>shape[k](v)))return json({error:'invalid_request'},400,NS);
    let result;
    if(op==='status-begin'){const c=await service.statusBegin({keyId:b.keyId});return json(c,200,NS);}
@@ -43,6 +43,7 @@ export function createSeedSyncHttp({db,sessions,service,passkeys,clock=Date.now}
      result=proof&&proof.purpose==='step-up'&&proof.ownerId===user.ownerId&&proof.generation===user.generation&&typeof proof.credentialId==='string'?await service.enrollBegin({user,installId:b.installId,keyId:b.keyId,publicJwk:b.publicJwk,strongProof:{purpose:'step-up',ownerId:user.ownerId,generation:proof.generation,credentialId:proof.credentialId,actionDigest,verifiedAt:Number.isSafeInteger(proof.verifiedAt)?proof.verifiedAt:clock()}}):undefined;
     }
    }
+   else if(op==='enroll-grant-begin')result=await service.enrollBeginWithGrant({user,installId:b.installId,keyId:b.keyId,publicJwk:b.publicJwk,grant:b.grant});
    else if(op==='context')result=await service.context({user});
    else if(op==='enroll-finish')result=await service.enrollFinish({user,token:b.token,signature:b.signature});
    else if(op==='snapshot-begin')result=await service.snapshotBegin({user,keyId:b.keyId,epoch:b.epoch});

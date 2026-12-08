@@ -7,6 +7,7 @@ import {generateAccessToken,parseAccessToken,digestSecret,digestToHex,base64urlD
 import {importRenewalKey} from './access-renewal.js';
 import {pkceChallenge} from './browser-exchanges.js';
 import {UNKNOWN_PLATFORM,platformStatement} from './platform-report.js';
+import {grantStatement} from './seed-sync-signin.js';
 export const NATIVE_REDIRECT='https://otpanda-api.abrahammurciano.workers.dev/app-return';
 export const NATIVE_DOMAIN='otpanda-native-v1',NATIVE_ENDPOINTS=Object.freeze({renew:'POST /auth/native/renew',logout:'POST /auth/native/logout'});
 const TTL=60_000,ACCESS=900_000,IDLE=30*24*60*60*1000,CHALLENGE_TTL=60_000,MAX_OUTSTANDING=8,MAX_EXCHANGES=8,MAX_ACCESS=64,MAX_DEVICES=50;
@@ -145,18 +146,20 @@ export class NativeSessionService{
  }
  // Passkey native device: proof comes from a just-verified discoverable assertion (<=120 s). Credential, generation and device cap are
  // re-checked inside the write. A passkey is itself a strong method, so the extra-verification gate does not apply.
- async issuePasskey({proof,renewalKey,platform=UNKNOWN_PLATFORM}){
+ async issuePasskey({proof,renewalKey,platform=UNKNOWN_PLATFORM,enroll}){
   if(this.kind!=='android'||!await importRenewalKey(renewalKey)||!proof||proof.purpose!=='authenticate'||typeof proof.ownerId!=='string'||typeof proof.credentialId!=='string'||!Number.isSafeInteger(proof.generation)||!Number.isSafeInteger(proof.verifiedAt))return undefined;
   const at=this.now();if(proof.verifiedAt>at||at-proof.verifiedAt>=120_000)return undefined;
   const dev=generateAccessToken().tokenId,access=generateAccessToken(),hash=digestToHex(await digestSecret(access.secret));
+  const grant=enroll?await grantStatement(this.db,{deviceId:dev,ownerId:proof.ownerId,generation:proof.generation,credentialId:proof.credentialId,enroll,now:at}):undefined;
   const results=await this.db.batch([
    this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,credential_id,provider_identity_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?1,?2,?3,NULL,?4,'${this.kind}',?5,?5,?6 WHERE EXISTS(SELECT 1 FROM passkey_credentials p WHERE p.credential_id=?3 AND p.owner_id=?2 AND p.revoked_at IS NULL) AND EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=?2 AND s.generation=?4) AND (SELECT count(*) FROM device_sessions WHERE owner_id=?2 AND revoked_at IS NULL AND expires_at>?5)<${MAX_DEVICES}`).bind(dev,proof.ownerId,proof.credentialId,proof.generation,at,at+IDLE),
    this.db.prepare('INSERT INTO native_keys (device_id,public_key,created_at) SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?1)').bind(dev,renewalKey,at),
    this.db.prepare('INSERT INTO device_access_handles (handle_id,secret_digest,device_id,created_at,expires_at) SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM native_keys WHERE device_id=?3)').bind(access.tokenId,hash,dev,at,at+ACCESS),
    platformStatement(this.db,dev,proof.ownerId,platform),
+   ...(grant?[grant.statement]:[]),
   ]);
   if(results[2].meta.changes<1)return undefined;
-  return {deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE};
+  return {deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE,...(grant&&results[results.length-1].meta.changes>=1?{seedEnrollGrant:grant.token,seedEnrollGrantExpiresAt:grant.expiresAt}:{})};
  }
  // Oracle-free: the response shape is identical whether or not the device exists. A row is stored only for an active native device
  // and only under the outstanding cap. The nonce alone grants nothing; it must be signed with the bound key.

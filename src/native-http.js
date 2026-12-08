@@ -2,6 +2,7 @@
 // browser Origin header. The approve page is the only cookie-reading route: it takes authority from the verified
 // first-party web device cookie (rotated exactly like /auth/restore), never from a request-supplied device id.
 import {parsePlatform} from './platform-report.js';
+import {parseEnroll,passkeyBinding} from './seed-sync-signin.js';
 import {BRAND_FONT_CSS} from './brand-fonts.js';
 import {BRAND_MARK} from './brand-mark.js';
 import {cookie,readCookie,json,securityHeaders,takeRateLimit,hashText} from './sessions.js';
@@ -15,10 +16,11 @@ const none=(status,extra={})=>new Response(null,{status,headers:{...securityHead
 async function boundedText(request,max){const reader=request.body?.getReader();if(!reader)return '';const chunks=[];let size=0;try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();return undefined;}chunks.push(value);}const all=new Uint8Array(size);let o=0;for(const c of chunks){all.set(c,o);o+=c.byteLength;}return new TextDecoder('utf-8',{fatal:true}).decode(all);}catch{return undefined;}finally{reader.releaseLock();}}
 // withPlatform: the optional `platform` report (platform-report.js) may ride along on a route that creates a session; it is not part of the key sets.
 async function jsonBody(request,keys,max=4096,withPlatform=false){
+ const optional=withPlatform===true?['platform']:Array.isArray(withPlatform)?withPlatform:[];
  if(request.headers.get('content-type')!=='application/json'||Number(request.headers.get('content-length')??0)>max)return undefined;
  const text=await boundedText(request,max);if(text===undefined)return undefined;
  let d;try{d=JSON.parse(text);}catch{return undefined;}
- return d&&typeof d==='object'&&!Array.isArray(d)&&keys.includes(Object.keys(d).filter(k=>!(withPlatform&&k==='platform')).sort().join(','))?d:undefined;
+ return d&&typeof d==='object'&&!Array.isArray(d)&&keys.includes(Object.keys(d).filter(k=>!optional.includes(k)).sort().join(','))?d:undefined;
 }
 const failure=(status,error)=>json({error},status,{'Cache-Control':'no-store'});
 // intent binding: the form carries a digest of the cookie token plus the exact native intent
@@ -98,15 +100,16 @@ export function createNativeHttp({sessions,native,db,google,passkeys,assetFinger
    if(p==='/auth/native/passkey/begin'||p==='/auth/native/passkey/complete'){
     // OS Credential Manager sign-in. Discoverable ceremony bound to this install's renewal key; no Origin, no cookie. Fails closed if not wired.
     if(!passkeys)return failure(503,'unavailable');
-    const begin=p.endsWith('/begin'),d=await jsonBody(request,[begin?'renewal_key':'renewal_key,response,token'],16384,!begin);
+    const begin=p.endsWith('/begin'),d=await jsonBody(request,[begin?'renewal_key':'renewal_key,response,token'],16384,begin?['enroll']:['platform','enroll']);
     if(!d||typeof d.renewal_key!=='string'||!d.renewal_key||d.renewal_key.length>512||!await importRenewalKey(d.renewal_key))return failure(400,'invalid_request');// bad key refused before any OS prompt
-    const binding='native-passkey-v1:'+d.renewal_key;
+    const enroll=await parseEnroll(d.enroll);if(enroll===null)return failure(400,'invalid_request');
+    const binding=passkeyBinding(d.renewal_key,enroll);
     if(begin){const c=await passkeys.begin({purpose:'authenticate',binding});return c?json({token:c.token,options:c.options,expires_at:c.expiresAt},200,{'Cache-Control':'no-store'}):failure(503,'unavailable');}
     if(typeof d.token!=='string'||d.token.length>200||!d.response||typeof d.response!=='object'||Array.isArray(d.response))return failure(400,'invalid_request');
     const platform=parsePlatform(d.platform,{kind:'android'});if(platform===null)return failure(400,'invalid_request');
     let proof;try{proof=await passkeys.finishAuthentication({token:d.token,binding,response:d.response});}catch{return failure(401,'invalid_grant');}
-    const dev=proof&&await native.issuePasskey({proof,renewalKey:d.renewal_key,platform});
-    return dev?json({device_id:dev.deviceId,access:dev.access,access_expires_at:dev.accessExpiresAt},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');
+    const dev=proof&&await native.issuePasskey({proof,renewalKey:d.renewal_key,platform,enroll});
+    return dev?json({device_id:dev.deviceId,access:dev.access,access_expires_at:dev.accessExpiresAt,...(dev.seedEnrollGrant?{seed_enroll_grant:dev.seedEnrollGrant,seed_enroll_grant_expires_at:dev.seedEnrollGrantExpiresAt}:{})},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');
    }
    if(p==='/auth/native/exchange'){
     const d=await jsonBody(request,['code,redirect_uri,renewal_key,verifier'],4096,true);if(!d)return failure(400,'invalid_request');

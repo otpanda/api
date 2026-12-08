@@ -91,7 +91,7 @@ export class SeedSync {
    if(!Number.isSafeInteger(n)||n<0)return;
    const [,ins]=await this.db.batch([
     this.db.prepare(`UPDATE seed_sync_keys SET revoked_at=?5,revoked_reason='superseded' WHERE owner_id=?2 AND install_id=?8 AND revoked_at IS NULL AND ?11 IS NOT NULL AND key_id=?11 AND key_id!=?1 AND ${shared}`).bind(row.key_id,row.owner_id,row.public_jwk,row.generation,at,row.credential_id,digest,row.install_id,user.deviceId,n,pred),
-    this.db.prepare(`INSERT INTO seed_sync_keys(key_id,owner_id,install_id,public_jwk,public_key_digest,generation,credential_id,created_at,last_device_id) SELECT ?1,?2,?8,?3,?7,?4,?6,?5,?9 WHERE NOT EXISTS(SELECT 1 FROM seed_sync_keys WHERE owner_id=?2 AND install_id=?8 AND revoked_at IS NULL) AND (?11 IS NULL OR changes()=1) AND ${shared}`).bind(row.key_id,row.owner_id,row.public_jwk,row.generation,at,row.credential_id,digest,row.install_id,user.deviceId,n,pred),
+    this.db.prepare(`INSERT INTO seed_sync_keys(key_id,owner_id,install_id,public_jwk,public_key_digest,generation,credential_id,created_at,last_device_id,enrolled_device_id) SELECT ?1,?2,?8,?3,?7,?4,?6,?5,?9,(SELECT g.device_id FROM seed_sync_signin_grants g WHERE g.key_id=?1 AND g.device_id=?9 AND g.owner_id=?2 AND g.consumed_at IS NOT NULL) WHERE NOT EXISTS(SELECT 1 FROM seed_sync_keys WHERE owner_id=?2 AND install_id=?8 AND revoked_at IS NULL) AND (?11 IS NULL OR changes()=1) AND ${shared}`).bind(row.key_id,row.owner_id,row.public_jwk,row.generation,at,row.credential_id,digest,row.install_id,user.deviceId,n,pred),
     // New-device security notice, atomic with the key: only if the key INSERT directly before it inserted a row. Needs migration 0053.
     this.db.prepare("INSERT INTO seed_sync_notices(notice_id,owner_id,key_id,kind,created_at) SELECT ?3,?2,?1,'enrolled',?4 WHERE changes()=1 AND EXISTS(SELECT 1 FROM seed_sync_keys WHERE key_id=?1 AND owner_id=?2 AND revoked_at IS NULL)").bind(row.key_id,row.owner_id,crypto.randomUUID(),at),
    ]);
@@ -99,6 +99,21 @@ export class SeedSync {
    await this.#event(row.owner_id,row.key_id,'enrolled');
    return {keyId:row.key_id};
   }catch(e){return;}
+ }
+ // Enrollment with the grant a passkey sign-in left for THIS session (seed-sync-signin.js): the passkey ceremony already authorized this exact key,
+ // so no second step-up. The grant is consumed first, atomically (one use); the key still signs the one-use challenge at enrollFinish, whose guards
+ // (live session, active credential, key cap, install fence) are unchanged.
+ async enrollBeginWithGrant({user,installId,keyId,publicJwk,grant}){
+  try{
+   if(!installOk(installId)||!keyIdOk(keyId))return;
+   const g=parseAccessToken(grant);if(!g)return;
+   const action=await seedSyncEnrollAction({ownerId:user.ownerId,installId,keyId,publicJwk,generation:user.generation}),now=this.now(),digest=await hashText(keyText(publicJwk));
+   if(await this.db.prepare('SELECT 1 x FROM seed_sync_keys WHERE (owner_id=?1 AND public_key_digest=?2) OR key_id=?3').bind(user.ownerId,digest,keyId).first())return;
+   const claim=await this.db.prepare(`UPDATE seed_sync_signin_grants SET consumed_at=?1 WHERE grant_id=?2 AND secret_digest=?3 AND device_id=?4 AND owner_id=?5 AND generation=?6 AND install_id=?7 AND key_id=?8 AND public_key_digest=?9 AND consumed_at IS NULL AND created_at<=?1 AND expires_at>?1 AND ${SESSION('?4','?5','?6','?1')} RETURNING credential_id`).bind(now,g.tokenId,digestToHex(await digestSecret(g.secret)),user.deviceId,user.ownerId,user.generation,installId,keyId,digest).first();
+   if(!claim)return;
+   const c=await this.#issue({purpose:'seed-sync-enroll',ownerId:user.ownerId,keyId,deviceId:user.deviceId,installId,generation:user.generation,actionDigest:action,publicJwk:keyText(publicJwk),credentialId:claim.credential_id});
+   return c?{token:c.token,challenge:{ownerId:user.ownerId,keyId,installId,generation:user.generation,challenge:c.nonce,actionDigest:action,expiresAt:c.expiresAt}}:undefined;
+  }catch{return;}
  }
  // Begin never reveals key state: a revoked or stale key still gets a challenge, and only the SIGNED finish returns a definitive code.
  async #beginSigned(purpose,{user,keyId,epoch,ephemeralKey,entries}){
