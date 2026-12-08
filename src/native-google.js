@@ -49,7 +49,7 @@ export class NativeGoogle{
   return {nonce:s.token,expiresAt:now+NONCE_TTL};
  }
  // status: ok | browser_required | denied | unavailable
- async complete({idToken,renewalKey,recognition,remember,verify=false,platform}){
+ async complete({idToken,renewalKey,recognition,remember,verify=false,platform,enroll}){
   if(!this.configured)return {status:'unavailable'};
   if(!await importRenewalKey(renewalKey))return {status:'denied'};
   const now=this.now(),claims=await verifyGoogleIdToken({token:idToken,audiences:this.audiences,authorizedParties:this.authorizedParties,getKey:this.getKey,now});if(!claims)return {status:'denied'};
@@ -66,7 +66,7 @@ export class NativeGoogle{
    return pending&&pending.kind==='link'?{status:'continue_required',continuation:{token:pending.token,email:pending.email,expiresAt:pending.expiresAt}}:{status:'browser_required'};
   }
   if(!account||!['linked','created'].includes(account.status))return {status:'browser_required'};
-  const issued=await this.issue({account,identity,renewalKey,recognition,remember,verifiedAt:now,platform});
+  const issued=await this.issue({account,identity,renewalKey,recognition,remember,verifiedAt:now,platform,enroll});
   // Protected owner on an unrecognized install: same second factor as the web. A pending bound to this install's key, approved by a signed-in
   // client picking the number; this install reads it (verifyStatus) and completes it once (verifyComplete). Never for a brand new account.
   if(verify===true&&issued.status==='browser_required'&&account.status==='linked'&&await this.protection.enabled(account.ownerId).catch(()=>false)){
@@ -101,7 +101,7 @@ export class NativeGoogle{
   const row=await this.db.prepare("SELECT d.device_id FROM pending_logins p JOIN device_sessions d ON d.owner_id=p.owner_id AND d.created_at=p.consumed_at AND d.client_kind='android' AND d.revoked_at IS NULL AND d.expires_at>?3 JOIN native_keys k ON k.device_id=d.device_id AND k.public_key=?4 WHERE p.pending_id=?1 AND p.secret_digest=?2 AND p.browser_binding_digest=?5 AND p.consumed_at IS NOT NULL AND p.approved_at IS NOT NULL AND p.consumed_at>?6").bind(t.id,t.digest,now,renewalKey,b.binding,now-RECOVERY_WINDOW).first();
   return row?.device_id;
  }
- async verifyComplete({token,renewalKey,recognition,platform}){
+ async verifyComplete({token,renewalKey,recognition,platform,enroll}){
   if(!await importRenewalKey(renewalKey))return {status:'denied'};
   const b=await this.pendingBinding(renewalKey),r=await this.protection.poll({token,browserBindingDigest:b.binding});
   if(r.status==='waiting')return {status:'waiting'};
@@ -109,16 +109,16 @@ export class NativeGoogle{
   if(r.status!=='approved')return {status:'denied'};
   const t=await this.protection.parseToken(token),row=await this.db.prepare('SELECT p.owner_id,p.generation,p.remember,g.issuer,g.subject FROM pending_logins p JOIN provider_identities g ON g.identity_id=p.provider_identity_id WHERE p.pending_id=?1 AND p.secret_digest=?2').bind(t.id,t.digest).first();
   if(!row)return {status:'denied'};
-  const out=await this.issue({account:{ownerId:row.owner_id,generation:row.generation},identity:{issuer:row.issuer,subject:row.subject},renewalKey,recognition,platform,remember:row.remember===1,verifiedAt:this.now(),pending:{id:t.id,digest:t.digest,challenge:b.challenge,binding:b.binding}});
+  const out=await this.issue({account:{ownerId:row.owner_id,generation:row.generation},identity:{issuer:row.issuer,subject:row.subject},renewalKey,recognition,platform,remember:row.remember===1,verifiedAt:this.now(),enroll,pending:{id:t.id,digest:t.digest,challenge:b.challenge,binding:b.binding}});
   return out.status==='ok'?out:{status:'denied'};
  }
- async issue({account,identity,renewalKey,recognition,remember,strong=false,verifiedAt,pending,platform}){
+ async issue({account,identity,renewalKey,recognition,remember,strong=false,verifiedAt,pending,platform,enroll}){
   // Same recognition model as web: a presented token counts only for this owner, generation and Google link; remember mints one unless a valid one exists.
   let recog;const parsed=recognition===undefined?undefined:parseAccessToken(recognition);
   if(parsed)recog={id:parsed.tokenId,digest:digestToHex(await digestSecret(parsed.secret))};
   const valid=recog?await this.db.prepare('SELECT 1 x FROM recognized_browsers r JOIN provider_identities g ON g.identity_id=r.provider_identity_id WHERE r.recognition_id=?1 AND r.secret_digest=?2 AND r.owner_id=?3 AND r.generation=?4 AND r.revoked_at IS NULL AND g.revoked_at IS NULL AND g.issuer=?5 AND g.subject=?6').bind(recog.id,recog.digest,account.ownerId,account.generation,identity.issuer,identity.subject).first():null;
   let fresh;if(remember===true&&!valid){const t=generateAccessToken();fresh={id:t.tokenId,digest:digestToHex(await digestSecret(t.secret)),token:t.token};}
-  const device=await this.native.issueProvider({ownerId:account.ownerId,generation:account.generation,issuer:identity.issuer,subject:identity.subject,renewalKey,recognition:valid?recog:undefined,newRecognition:fresh,strong,pending,platform});
+  const device=await this.native.issueProvider({ownerId:account.ownerId,generation:account.generation,issuer:identity.issuer,subject:identity.subject,renewalKey,recognition:valid?recog:undefined,newRecognition:fresh,strong,pending,platform,enroll});
   if(!device)return {status:'browser_required'};
   if(fresh&&device.recorded)device.recognition=fresh.token;
   // Optional first-method grant (Google-only account, 120 s, key possession only). Absent when any strong method already exists.
