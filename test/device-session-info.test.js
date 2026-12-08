@@ -27,7 +27,7 @@ test('web describes itself: closed enums, name must be null, shown in status, re
  const f=await fixture(),h=f.host(false);
  {const r=await f.call(h,f.web,{browser:'firefox',os:'linux',name:null},{origin:APP});assert.equal(r.status,200,await r.text());}
  let s=await f.list(f.webId),w=s.find(x=>x.id===f.webId);assert.deepEqual([w.browser,w.os,w.name],['firefox','linux',null]);
- assert.deepEqual(Object.keys(w).sort(),['browser','clientKind','createdAt','current','id','lastUsedAt','name','os']);
+ assert.deepEqual(Object.keys(w).sort(),['browser','clientKind','createdAt','current','id','lastUsedAt','name','os','worksOffline']);
  const other=s.find(x=>x.id!==f.webId);assert.deepEqual([other.browser,other.os,other.name],[null,null,null],'undescribed sessions show nulls');
  assert.equal((await f.call(h,f.web,{browser:'chrome',os:'windows',name:null},{origin:APP})).status,200);w=(await f.list(f.webId)).find(x=>x.id===f.webId);assert.deepEqual([w.browser,w.os],['chrome','windows']);
  assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM device_session_info').get().n,2,'the web row plus the android session\'s unknown row');
@@ -36,6 +36,13 @@ test('web describes itself: closed enums, name must be null, shown in status, re
  assert.equal((await f.call(h,f.web,{browser:'firefox',os:'linux',name:null},{origin:APP,ct:'text/plain'})).status,400);
  assert.equal((await f.call(h,f.web,{},{origin:APP,method:'GET'})).status,405);assert.equal((await f.call(h,null,{browser:null,os:null,name:null},{origin:APP})).status,401);
  assert.equal((await f.call(h,f.web,{browser:null,os:null,name:null},{origin:'https://evil.example'})).status,403);
+ f.db.sqlite.close();});
+test('sessions list marks a session worksOffline only while an active offline key belongs to it',async()=>{
+ const f=await fixture(),owner=f.db.sqlite.prepare('SELECT owner_id o FROM device_sessions WHERE device_id=?').get(f.androidId).o,ins=(id,dev)=>f.db.sqlite.prepare("INSERT INTO seed_sync_keys(key_id,owner_id,install_id,public_jwk,public_key_digest,generation,created_at,enrolled_device_id) VALUES(?,?,?,?,?,0,1,?)").run(id,owner,'i'.repeat(22),'{}',id,dev);
+ const at=async()=>(await f.list(f.androidId)).find(x=>x.id===f.androidId).worksOffline;
+ assert.equal(await at(),false);ins('0'.repeat(32),f.androidId);assert.equal(await at(),true);
+ assert.equal((await f.list(f.androidId)).find(x=>x.id===f.webId).worksOffline,false,'another session of the same owner is not marked');
+ f.db.sqlite.prepare("UPDATE seed_sync_keys SET revoked_at=5,revoked_reason='remote'").run();assert.equal(await at(),false);
  f.db.sqlite.close();});
 test('native describes with the device name: only with the flag on, no Origin, android token, no browser; web token cannot, android cannot use web Origin',async()=>{
  const f=await fixture(),on=f.host(true),off=f.host(false),ok={browser:null,os:'android',name:"Abraham's Pixel 8a"};
