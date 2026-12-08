@@ -6,6 +6,7 @@ import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA,SESSION_METHOD_JOI
 import {generateAccessToken,parseAccessToken,digestSecret,digestToHex,base64urlDecode} from './tokens.js';
 import {importRenewalKey} from './access-renewal.js';
 import {pkceChallenge} from './browser-exchanges.js';
+import {UNKNOWN_PLATFORM,platformStatement} from './platform-report.js';
 export const NATIVE_REDIRECT='https://otpanda-api.abrahammurciano.workers.dev/app-return';
 export const NATIVE_DOMAIN='otpanda-native-v1',NATIVE_ENDPOINTS=Object.freeze({renew:'POST /auth/native/renew',logout:'POST /auth/native/logout'});
 const TTL=60_000,ACCESS=900_000,IDLE=30*24*60*60*1000,CHALLENGE_TTL=60_000,MAX_OUTSTANDING=8,MAX_EXCHANGES=8,MAX_ACCESS=64,MAX_DEVICES=50;
@@ -57,7 +58,7 @@ export class NativeSessionService{
  // every mismatch is the same generic refusal). A wrong verifier or redirect never matches the
  // claim, so the code is not burned. The first valid claim binds whatever well-formed key it
  // carries; a replay must present that exact key.
- async exchange({code,verifier,redirectUri,renewalKey}){
+ async exchange({code,verifier,redirectUri,renewalKey,platform=UNKNOWN_PLATFORM}){
   if(!this.redirectOk(redirectUri)||!await importRenewalKey(renewalKey))return undefined; // refused before the code is spent
   const c=await digest(code),challenge=await pkceChallenge(verifier);if(!c||!challenge)return undefined;
   const now=this.now(),replay=()=>this.exchangeOutcome({id:c.id,hash:c.hash,challenge,redirectUri,renewalKey});
@@ -92,6 +93,7 @@ export class NativeSessionService{
   stmts.push(
    this.db.prepare(`INSERT INTO native_exchange_outcomes(exchange_id,secret_digest,challenge,redirect_uri,renewal_key,device_id,client_kind,owner_id,grant_state,grant_id,grant_sealed,grant_expires_at,created_at,expires_at) SELECT x.exchange_id,x.secret_digest,x.challenge,x.redirect_uri,?1,?2,?3,x.owner_id,CASE WHEN ?4=0 THEN 'none' WHEN EXISTS(SELECT 1 FROM google_enrollment_grants ng WHERE ng.grant_id=?5 AND ng.device_id=?2) THEN 'delivered' ELSE 'unavailable' END,?13,?6,?7,?8,?9 FROM native_exchanges x WHERE x.exchange_id=?10 AND x.claim_nonce=?11 AND EXISTS(SELECT 1 FROM device_access_handles h WHERE h.handle_id=?12)`).bind(renewalKey,dev,this.kind,carried?1:0,grant?grant.tokenId:'',sealed,grantExpiry,at,at+IDLE,c.id,marker,access.tokenId,grant?grant.tokenId:null),
    this.db.prepare('INSERT INTO tx_assert SELECT CASE WHEN EXISTS(SELECT 1 FROM native_exchanges x WHERE x.exchange_id=?1 AND x.claim_nonce=?2) AND EXISTS(SELECT 1 FROM device_access_handles WHERE handle_id=?3) AND EXISTS(SELECT 1 FROM native_exchange_outcomes WHERE exchange_id=?1 AND device_id=?4) THEN 1 ELSE 0 END').bind(c.id,marker,access.tokenId,dev));
+  stmts.push(platformStatement(this.db,dev,'',platform));
   let results;try{results=await this.db.batch(stmts);}catch{return replay();} // assert rollback or the UNIQUE(exchange_id) backstop: this attempt committed nothing
   const delivered=!!carried&&results[mintIndex].meta.changes>=1;
   const out={deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE,grantState:!carried?'none':delivered?'delivered':'unavailable'};
@@ -126,7 +128,7 @@ export class NativeSessionService{
  // Provider (Google) native device. The identity link, generation and "extra verification" gate are re-checked inside the write;
  // a protected owner (new_device_verification) is refused so the browser flow, which can verify, must be used.
  // recognition: {id,digest} presented by this install (same recognized_browsers row web uses). newRecognition: {id,digest} to record in the same batch.
- async issueProvider({ownerId,generation,issuer,subject,renewalKey,recognition,newRecognition,strong=false,pending}){
+ async issueProvider({ownerId,generation,issuer,subject,renewalKey,recognition,newRecognition,strong=false,pending,platform=UNKNOWN_PLATFORM}){
   if(this.kind!=='android'||!await importRenewalKey(renewalKey)||typeof ownerId!=='string'||!Number.isSafeInteger(generation)||typeof issuer!=='string'||typeof subject!=='string')return undefined;
   const at=this.now(),dev=generateAccessToken().tokenId,access=generateAccessToken(),hash=digestToHex(await digestSecret(access.secret));
   const link=`(SELECT g.identity_id FROM provider_identities g WHERE g.issuer=?7 AND g.subject=?8 AND g.owner_id=?2 AND g.revoked_at IS NULL)`;
@@ -136,13 +138,14 @@ export class NativeSessionService{
    this.db.prepare('INSERT INTO device_access_handles (handle_id,secret_digest,device_id,created_at,expires_at) SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM native_keys WHERE device_id=?3)').bind(access.tokenId,hash,dev,at,at+ACCESS),
    this.db.prepare('INSERT INTO recognized_browsers (recognition_id,secret_digest,owner_id,provider_identity_id,generation,created_at) SELECT ?1,?2,d.owner_id,d.provider_identity_id,d.generation,?4 FROM device_sessions d WHERE length(?1)>0 AND d.device_id=?3 AND d.provider_identity_id IS NOT NULL AND EXISTS(SELECT 1 FROM device_access_handles WHERE device_id=?3)').bind(newRecognition?.id??'',newRecognition?.digest??'',dev,at),
    this.db.prepare('UPDATE pending_logins SET consumed_at=?2 WHERE pending_id=?1 AND secret_digest=?3 AND consumed_at IS NULL AND approved_at IS NOT NULL AND EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?4)').bind(pending?.id??'',at,pending?.digest??'',dev),
+   platformStatement(this.db,dev,ownerId,platform),
   ]);
   if(results[2].meta.changes<1)return undefined;
   return {deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE,recorded:!!newRecognition&&results[3].meta.changes>=1};
  }
  // Passkey native device: proof comes from a just-verified discoverable assertion (<=120 s). Credential, generation and device cap are
  // re-checked inside the write. A passkey is itself a strong method, so the extra-verification gate does not apply.
- async issuePasskey({proof,renewalKey}){
+ async issuePasskey({proof,renewalKey,platform=UNKNOWN_PLATFORM}){
   if(this.kind!=='android'||!await importRenewalKey(renewalKey)||!proof||proof.purpose!=='authenticate'||typeof proof.ownerId!=='string'||typeof proof.credentialId!=='string'||!Number.isSafeInteger(proof.generation)||!Number.isSafeInteger(proof.verifiedAt))return undefined;
   const at=this.now();if(proof.verifiedAt>at||at-proof.verifiedAt>=120_000)return undefined;
   const dev=generateAccessToken().tokenId,access=generateAccessToken(),hash=digestToHex(await digestSecret(access.secret));
@@ -150,6 +153,7 @@ export class NativeSessionService{
    this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,credential_id,provider_identity_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?1,?2,?3,NULL,?4,'${this.kind}',?5,?5,?6 WHERE EXISTS(SELECT 1 FROM passkey_credentials p WHERE p.credential_id=?3 AND p.owner_id=?2 AND p.revoked_at IS NULL) AND EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=?2 AND s.generation=?4) AND (SELECT count(*) FROM device_sessions WHERE owner_id=?2 AND revoked_at IS NULL AND expires_at>?5)<${MAX_DEVICES}`).bind(dev,proof.ownerId,proof.credentialId,proof.generation,at,at+IDLE),
    this.db.prepare('INSERT INTO native_keys (device_id,public_key,created_at) SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?1)').bind(dev,renewalKey,at),
    this.db.prepare('INSERT INTO device_access_handles (handle_id,secret_digest,device_id,created_at,expires_at) SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM native_keys WHERE device_id=?3)').bind(access.tokenId,hash,dev,at,at+ACCESS),
+   platformStatement(this.db,dev,proof.ownerId,platform),
   ]);
   if(results[2].meta.changes<1)return undefined;
   return {deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE};

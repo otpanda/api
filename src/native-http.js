@@ -1,6 +1,7 @@
 // Native HTTP boundary, not mounted. API host only. Native token routes carry no cookie and no CORS and refuse any
 // browser Origin header. The approve page is the only cookie-reading route: it takes authority from the verified
 // first-party web device cookie (rotated exactly like /auth/restore), never from a request-supplied device id.
+import {parsePlatform} from './platform-report.js';
 import {BRAND_FONT_CSS} from './brand-fonts.js';
 import {BRAND_MARK} from './brand-mark.js';
 import {cookie,readCookie,json,securityHeaders,takeRateLimit,hashText} from './sessions.js';
@@ -12,11 +13,12 @@ import {importRenewalKey} from './access-renewal.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',PACKAGE='app.otpanda',CSRF='__Host-otpanda_native',OPAQUE=/^[A-Za-z0-9_-]{43}$/,FP=/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 const none=(status,extra={})=>new Response(null,{status,headers:{...securityHeaders,'Cache-Control':'no-store',...extra}});
 async function boundedText(request,max){const reader=request.body?.getReader();if(!reader)return '';const chunks=[];let size=0;try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();return undefined;}chunks.push(value);}const all=new Uint8Array(size);let o=0;for(const c of chunks){all.set(c,o);o+=c.byteLength;}return new TextDecoder('utf-8',{fatal:true}).decode(all);}catch{return undefined;}finally{reader.releaseLock();}}
-async function jsonBody(request,keys,max=4096){
+// withPlatform: the optional `platform` report (platform-report.js) may ride along on a route that creates a session; it is not part of the key sets.
+async function jsonBody(request,keys,max=4096,withPlatform=false){
  if(request.headers.get('content-type')!=='application/json'||Number(request.headers.get('content-length')??0)>max)return undefined;
  const text=await boundedText(request,max);if(text===undefined)return undefined;
  let d;try{d=JSON.parse(text);}catch{return undefined;}
- return d&&typeof d==='object'&&!Array.isArray(d)&&keys.includes(Object.keys(d).sort().join(','))?d:undefined;
+ return d&&typeof d==='object'&&!Array.isArray(d)&&keys.includes(Object.keys(d).filter(k=>!(withPlatform&&k==='platform')).sort().join(','))?d:undefined;
 }
 const failure=(status,error)=>json({error},status,{'Cache-Control':'no-store'});
 // intent binding: the form carries a digest of the cookie token plus the exact native intent
@@ -61,9 +63,10 @@ export function createNativeHttp({sessions,native,db,google,passkeys,assetFinger
    if(p==='/auth/native/google/begin'||p==='/auth/native/google/complete'){
     if(!google?.configured)return failure(503,'unavailable');// no audience configured: fail closed
     if(p.endsWith('/begin')){if((await boundedText(request,16))!=='')return failure(400,'invalid_request');const b=await google.begin();return b?json({nonce:b.nonce,expires_at:b.expiresAt},200,{'Cache-Control':'no-store'}):failure(503,'unavailable');}
-    const d=await jsonBody(request,['id_token,renewal_key','id_token,recognition,renewal_key','id_token,remember,renewal_key','id_token,recognition,remember,renewal_key','id_token,renewal_key,verify','id_token,recognition,renewal_key,verify','id_token,remember,renewal_key,verify','id_token,recognition,remember,renewal_key,verify']);if(!d)return failure(400,'invalid_request');
+    const d=await jsonBody(request,['id_token,renewal_key','id_token,recognition,renewal_key','id_token,remember,renewal_key','id_token,recognition,remember,renewal_key','id_token,renewal_key,verify','id_token,recognition,renewal_key,verify','id_token,remember,renewal_key,verify','id_token,recognition,remember,renewal_key,verify'],4096,true);if(!d)return failure(400,'invalid_request');
     if((d.recognition!==undefined&&(typeof d.recognition!=='string'||d.recognition.length>200))||(d.remember!==undefined&&typeof d.remember!=='boolean')||(d.verify!==undefined&&d.verify!==true))return failure(400,'invalid_request');
-    const r=await google.complete({idToken:d.id_token,renewalKey:d.renewal_key,recognition:d.recognition,remember:d.remember,verify:d.verify===true});
+    const platform=parsePlatform(d.platform,{kind:'android'});if(platform===null)return failure(400,'invalid_request');
+    const r=await google.complete({idToken:d.id_token,renewalKey:d.renewal_key,recognition:d.recognition,remember:d.remember,verify:d.verify===true,platform});
     if(r.status==='ok')return json({device_id:r.device.deviceId,access:r.device.access,access_expires_at:r.device.accessExpiresAt,...(r.device.enrollGrant?{enroll_grant:r.device.enrollGrant}:{}),...(r.device.recognition?{recognition:r.device.recognition}:{})},200,{'Cache-Control':'no-store'});
     if(r.status==='continue_required')return json({status:'continue_required',kind:'link',continuation:r.continuation.token,email:r.continuation.email,expires_at:r.continuation.expiresAt},200,{'Cache-Control':'no-store'});
     if(r.status==='verification_required')return json({status:'verification_required',pending:r.pending.token,expires_at:r.pending.expiresAt},200,{'Cache-Control':'no-store'});
@@ -72,39 +75,43 @@ export function createNativeHttp({sessions,native,db,google,passkeys,assetFinger
    if(p==='/auth/native/google/verify/status'||p==='/auth/native/google/verify/complete'||p==='/auth/native/google/verify/wait-ticket'){
     // Protected owner on a new install: the pending made by google/complete is read and, once a signed-in client approved by number, completed here.
     if(!google?.configured||typeof google.verifyStatus!=='function')return failure(503,'unavailable');
-    const status=p.endsWith('/status')||p.endsWith('/wait-ticket'),d=await jsonBody(request,status?['pending,renewal_key']:['pending,renewal_key','pending,recognition,renewal_key'],4096);
+    const status=p.endsWith('/status')||p.endsWith('/wait-ticket'),d=await jsonBody(request,status?['pending,renewal_key']:['pending,renewal_key','pending,recognition,renewal_key'],4096,true);
     if(!d||typeof d.pending!=='string'||d.pending.length>200||typeof d.renewal_key!=='string'||!d.renewal_key||d.renewal_key.length>512||!await importRenewalKey(d.renewal_key)||(d.recognition!==undefined&&(typeof d.recognition!=='string'||d.recognition.length>200)))return failure(400,'invalid_request');
     if(p.endsWith('/wait-ticket')){if(typeof connect!=='function'||typeof google.verifyWaitTicket!=='function')return failure(404,'not_found');const t=await google.verifyWaitTicket({token:d.pending,renewalKey:d.renewal_key});return t?json({ticket:t.ticket,expires_at:t.expiresAt,close_at:t.closeAt,server_time:t.serverTime},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');}
     if(status){const r=await google.verifyStatus({token:d.pending,renewalKey:d.renewal_key});return json(r,200,{'Cache-Control':'no-store'});}
-    const r=await google.verifyComplete({token:d.pending,renewalKey:d.renewal_key,recognition:d.recognition});
+    const platform=parsePlatform(d.platform,{kind:'android'});if(platform===null)return failure(400,'invalid_request');
+    const r=await google.verifyComplete({token:d.pending,renewalKey:d.renewal_key,recognition:d.recognition,platform});
     if(r.status==='existing')return json({device_id:r.deviceId,outcome:'existing'},200,{'Cache-Control':'no-store'});
     return r.status==='ok'?json({device_id:r.device.deviceId,access:r.device.access,access_expires_at:r.device.accessExpiresAt,...(r.device.enrollGrant?{enroll_grant:r.device.enrollGrant}:{}),...(r.device.recognition?{recognition:r.device.recognition}:{})},200,{'Cache-Control':'no-store'}):r.status==='waiting'?failure(409,'waiting'):failure(401,'invalid_grant');
    }
    if(p==='/auth/native/google/continue/begin'||p==='/auth/native/google/continue/finish'){
     // Existing-account Google link: passkey step-up for the OWNER, bound to the continuation made by google/complete for this install's key.
     if(!google?.configured||typeof google.continueBegin!=='function')return failure(503,'unavailable');
-    const begin=p.endsWith('/begin'),d=await jsonBody(request,begin?['continuation,renewal_key']:['continuation,renewal_key,response,token','continuation,recognition,renewal_key,response,token'],16384);
+    const begin=p.endsWith('/begin'),d=await jsonBody(request,begin?['continuation,renewal_key']:['continuation,renewal_key,response,token','continuation,recognition,renewal_key,response,token'],16384,true);
     if(!d||typeof d.continuation!=='string'||d.continuation.length>200||typeof d.renewal_key!=='string'||!d.renewal_key||d.renewal_key.length>512||!await importRenewalKey(d.renewal_key))return failure(400,'invalid_request');
     if(begin){const c=await google.continueBegin({token:d.continuation,renewalKey:d.renewal_key});return c?json({token:c.token,options:c.options,expires_at:c.expiresAt},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');}
     if(typeof d.token!=='string'||d.token.length>200||!d.response||typeof d.response!=='object'||Array.isArray(d.response)||(d.recognition!==undefined&&(typeof d.recognition!=='string'||d.recognition.length>200)))return failure(400,'invalid_request');
-    const r=await google.continueFinish({token:d.continuation,renewalKey:d.renewal_key,ceremony:d.token,response:d.response,recognition:d.recognition});
+    const platform=parsePlatform(d.platform,{kind:'android'});if(platform===null)return failure(400,'invalid_request');
+    const r=await google.continueFinish({token:d.continuation,renewalKey:d.renewal_key,ceremony:d.token,response:d.response,recognition:d.recognition,platform});
     return r.status==='ok'?json({device_id:r.device.deviceId,access:r.device.access,access_expires_at:r.device.accessExpiresAt,...(r.device.recognition?{recognition:r.device.recognition}:{})},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');
    }
    if(p==='/auth/native/passkey/begin'||p==='/auth/native/passkey/complete'){
     // OS Credential Manager sign-in. Discoverable ceremony bound to this install's renewal key; no Origin, no cookie. Fails closed if not wired.
     if(!passkeys)return failure(503,'unavailable');
-    const begin=p.endsWith('/begin'),d=await jsonBody(request,[begin?'renewal_key':'renewal_key,response,token'],16384);
+    const begin=p.endsWith('/begin'),d=await jsonBody(request,[begin?'renewal_key':'renewal_key,response,token'],16384,!begin);
     if(!d||typeof d.renewal_key!=='string'||!d.renewal_key||d.renewal_key.length>512||!await importRenewalKey(d.renewal_key))return failure(400,'invalid_request');// bad key refused before any OS prompt
     const binding='native-passkey-v1:'+d.renewal_key;
     if(begin){const c=await passkeys.begin({purpose:'authenticate',binding});return c?json({token:c.token,options:c.options,expires_at:c.expiresAt},200,{'Cache-Control':'no-store'}):failure(503,'unavailable');}
     if(typeof d.token!=='string'||d.token.length>200||!d.response||typeof d.response!=='object'||Array.isArray(d.response))return failure(400,'invalid_request');
+    const platform=parsePlatform(d.platform,{kind:'android'});if(platform===null)return failure(400,'invalid_request');
     let proof;try{proof=await passkeys.finishAuthentication({token:d.token,binding,response:d.response});}catch{return failure(401,'invalid_grant');}
-    const dev=proof&&await native.issuePasskey({proof,renewalKey:d.renewal_key});
+    const dev=proof&&await native.issuePasskey({proof,renewalKey:d.renewal_key,platform});
     return dev?json({device_id:dev.deviceId,access:dev.access,access_expires_at:dev.accessExpiresAt},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');
    }
    if(p==='/auth/native/exchange'){
-    const d=await jsonBody(request,['code,redirect_uri,renewal_key,verifier']);if(!d)return failure(400,'invalid_request');
-    const r=await native.exchange({code:d.code,verifier:d.verifier,redirectUri:d.redirect_uri,renewalKey:d.renewal_key});
+    const d=await jsonBody(request,['code,redirect_uri,renewal_key,verifier'],4096,true);if(!d)return failure(400,'invalid_request');
+    const platform=parsePlatform(d.platform,{kind:'android'});if(platform===null)return failure(400,'invalid_request');
+    const r=await native.exchange({code:d.code,verifier:d.verifier,redirectUri:d.redirect_uri,renewalKey:d.renewal_key,platform});
     return r?(r.outcome==='existing'?json({device_id:r.deviceId,outcome:'existing',grant_state:r.grantState,...(r.enrollGrant?{enroll_grant:r.enrollGrant,enroll_grant_expires_at:r.enrollGrantExpiresAt}:{})},200,{'Cache-Control':'no-store'}):json({device_id:r.deviceId,access:r.access,access_expires_at:r.accessExpiresAt,grant_state:r.grantState,...(r.enrollGrant?{enroll_grant:r.enrollGrant,enroll_grant_expires_at:r.enrollGrantExpiresAt}:{})},200,{'Cache-Control':'no-store'})):failure(401,'invalid_grant');
    }
    if(p==='/auth/native/challenge'){

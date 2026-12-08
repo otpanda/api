@@ -159,3 +159,19 @@ test('durable logout receipt survives scheduled cleanup and is purged only with 
 test('cleanup is bounded and removes only expired rows',async()=>{
  const f=await fixture(),k=await newKey(),e=await f.bind(k);await f.native.challenge({deviceId:e.deviceId,purpose:'renew'});
  await assert.rejects(()=>f.native.cleanup({limit:0}));assert.deepEqual(await f.native.cleanup({limit:10}),[0,0,0]);f.setNow(NOW+120000);assert.deepEqual(await f.native.cleanup({limit:10}),[1,1,0]);f.db.sqlite.close();});
+test('platform report: every android session has an info row from creation; the sign-in report fills it once; nothing else can change browser or OS',async()=>{
+ const f=await fixture(),exch=async(platform,v)=>{const key=await newKey(),m=await f.native.mint({sourceDeviceId:f.web.deviceId,challenge:await pkceChallenge(v),redirectUri:NATIVE_REDIRECT});return f.native.exchange({code:m?.code,verifier:v,redirectUri:NATIVE_REDIRECT,renewalKey:key.pub,...(platform?{platform}:{})});};
+ const row=id=>({...f.q('SELECT browser,os,name FROM device_session_info WHERE device_id=?',id)});
+ const old=await exch(undefined,'a'.repeat(43));assert.deepEqual(row(old.deviceId),{browser:null,os:null,name:null},'a client that reports nothing is recorded as unknown');
+ const rep={browser:null,os:'android',name:'Pixel 8a'},nw=await exch(rep,'b'.repeat(43));assert.deepEqual(row(nw.deviceId),rep);
+ assert.equal(f.q("SELECT count(*) n FROM device_session_info WHERE device_id=?",f.web.deviceId).n,0,'web sessions get no row from the trigger');
+ f.db.sqlite.prepare("UPDATE device_session_info SET name='Renamed' WHERE device_id=?").run(nw.deviceId);
+ assert.deepEqual(row(nw.deviceId),{...rep,name:'Renamed'});
+});
+test('platform report: passkey sign-in records it with the session, and no report is unknown',async()=>{
+ const f=await fixture(),key=await newKey(),key2=await newKey();
+ const a=await f.native.issuePasskey({proof:f.proof,renewalKey:key.pub,platform:{browser:null,os:'android',name:'Galaxy'}}),b=await f.native.issuePasskey({proof:f.proof,renewalKey:key2.pub});
+ assert.ok(a&&b);
+ assert.deepEqual({...f.q('SELECT browser,os,name FROM device_session_info WHERE device_id=?',a.deviceId)},{browser:null,os:'android',name:'Galaxy'});
+ assert.deepEqual({...f.q('SELECT browser,os,name FROM device_session_info WHERE device_id=?',b.deviceId)},{browser:null,os:null,name:null});
+});
