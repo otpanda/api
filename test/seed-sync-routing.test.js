@@ -21,3 +21,15 @@ test('runtime: seed-sync and transfer handlers are always mounted (no readiness 
  const code=async(rt,p)=>(await rt.fetch(post(p,{Authorization:'Bearer x'}),{clientAddress:'t'})).status;
  const rt=createIdentityRuntime(base);
  for(const p of [...SYNC,...BATCH,...EXPORT])assert.notEqual(await code(rt,p),404,'always routed '+p);});
+test('auth-only production entry: every seed-sync op passes the outer path allowlist (regression: enroll-grant-begin 404)',async()=>{
+ const {createAuthOnlyWorker}=await import('../src/auth-only-worker.js');
+ const db=database(),yes={limit:async()=>({success:true})};
+ const outer=createAuthOnlyWorker({});
+ const env={DEPLOYMENT_STAGE:'auth-only',DB:db,IDENTITY_ADDRESS_LIMIT:yes,IDENTITY_AUTH_GLOBAL_LIMIT:yes,IDENTITY_READ_GLOBAL_LIMIT:yes};
+ try{
+  for(const p of SYNC){const r=post(p,{Authorization:'Bearer x','CF-Connecting-IP':'192.0.2.1'});
+   Object.defineProperty(r,'cf',{value:{colo:'LHR',httpProtocol:'HTTP/2',tlsVersion:'TLSv1.3'}});
+   const res=await outer.fetch(r,env);
+   assert.notEqual(res.status,404,'auth-only entry must route '+p);}
+ }finally{db.sqlite.close();}
+});
