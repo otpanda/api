@@ -134,3 +134,21 @@ test('wait socket: signed ticket mint then one-use upgrade through the wired con
  assert.equal(ok.status,200);assert.deepEqual(calls,[{requestId:b.requestId,closeAt:minted.closeAt}]);
  assert.equal((await call('/auth/phone-signin/wait',upgrade(minted.ticket))).status,401,'a consumed ticket never reconnects');
 });
+test('claim stores the optional platform report with the session, for web and native, and refuses a malformed one before anything is spent',async()=>{
+ const claim=async(kind,platform)=>{
+  const x=await setup(),{rk,b}=await decided(x),verifier='v'.repeat(64);
+  const r=await x.call('/auth/phone-signin/claim',post({request_id:b.requestId,verifier,claim_nonce:'n'.repeat(16),at:NOW,signature:await sign(rk.pair,'claim',b.requestId,NOW),kind,...(platform===undefined?{}:{platform})}));
+  const info=x.db.sqlite.prepare('SELECT browser,os,name FROM device_session_info').all().map(r=>({...r}));
+  return {r,info,sessions:x.db.sqlite.prepare('SELECT count(*) n FROM device_sessions WHERE delegation_id IS NOT NULL').get().n,db:x.db};
+ };
+ let c=await claim('web',{browser:'firefox',os:'linux',name:null});
+ assert.equal(c.r.status,200);assert.deepEqual(c.info,[{browser:'firefox',os:'linux',name:null}]);c.db.sqlite.close();
+ c=await claim('android',{browser:null,os:'android',name:'Pixel 8'});
+ assert.equal(c.r.status,200);assert.deepEqual(c.info,[{browser:null,os:'android',name:'Pixel 8'}]);c.db.sqlite.close();
+ c=await claim('android');
+ assert.equal(c.r.status,200);assert.deepEqual(c.info,[{browser:null,os:null,name:null}],'no report: the existing unknown row');c.db.sqlite.close();
+ c=await claim('web');
+ assert.equal(c.r.status,200);assert.deepEqual(c.info,[],'web without a report keeps the old behavior');c.db.sqlite.close();
+ c=await claim('web',{browser:'chrome',os:'linux',name:'my laptop'});
+ assert.equal(c.r.status,400);assert.equal(c.sessions,0,'malformed report spends nothing');c.db.sqlite.close();
+});
