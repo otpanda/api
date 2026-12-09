@@ -8,7 +8,13 @@ test('complete cold and warm tail accepted, records cold overrun honestly',()=>{
  const e=base();e[0].cpuTime=15;const out=checkCpu(parseTail(e.map(x=>JSON.stringify(x,null,2)).join('\n')),requests);
  assert.equal(out.requests,12);assert.equal(out.maxCpuMs,15);assert.equal(out.maxWarmCpuMs,3);assert.equal(out.firstUseOverruns.length,1);assert.equal(out.firstUseOverruns[0].requestOrdinal,1);
 });
-test('warm overrun fails rather than reclassifying as cold',()=>{const e=base();e[1].cpuTime=11;assert.throws(()=>checkCpu(e,requests),/Warm CPU/);});
+test('by default any warm overrun fails (phone qualification keeps this)',()=>{const e=base();e[1].cpuTime=11;assert.throws(()=>checkCpu(e,requests),/Warm CPU/);});
+test('one allowed warm overrun within 3x is recorded, not hidden as cold',()=>{const e=base();e[1].cpuTime=24;const out=checkCpu(e,requests,{allowedWarmOverruns:1});assert.equal(out.warmOverruns.length,1);assert.equal(out.warmOverruns[0].requestOrdinal,2);assert.equal(out.maxWarmCpuMs,24);});
+test('warm overruns beyond one, or one above 3x, fail rather than reclassifying as cold',()=>{
+ const two=base();two[1].cpuTime=11;two[2].cpuTime=11;assert.throws(()=>checkCpu(two,requests,{allowedWarmOverruns:1}),/Warm CPU/);
+ const big=base();big[1].cpuTime=31;assert.throws(()=>checkCpu(big,requests,{allowedWarmOverruns:1}),/Warm CPU/);
+ const edge=base();edge[1].cpuTime=30;assert.equal(checkCpu(edge,requests,{allowedWarmOverruns:1}).warmOverruns.length,1);
+});
 test('actual runtime failure always fails, including cold',()=>{for(const bad of [{cpuTime:null},{cpuTime:'3'},{outcome:'exceededCpu'},{outcome:'exception'},{truncated:true},{exceptions:[{}]}])assert.throws(()=>checkCpu([{...base()[0],...bad},...base().slice(1)],requests));});
 test('complete lifecycle requires warm follow-through and matching markers',()=>{
  const coldOnly=requests.map(r=>({...r,isolateId:r.requestId,requestOrdinal:1}));
