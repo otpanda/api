@@ -33,6 +33,7 @@ import {hashText} from './sessions.js';
 import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA,SESSION_METHOD_JOIN_DELEGATED as MJD,SESSION_METHOD_ACTIVE_DELEGATED as MAD,delegationLineageActive} from './session-method.js';
 import {importDevicePublicKey,verifyDeviceKeyProof} from './device-key-proof.js';
 import {pkceChallenge} from './browser-exchanges.js';
+import {UNKNOWN_PLATFORM,platformStatements} from './platform-report.js';
 export const WAIT_TICKET_TTL=30_000,WAIT_SOCKET_MAX=300_000,MAX_WAIT_TICKETS=4;
 export const REQUEST_TTL=600_000,IDLE=30*24*60*60*1000,ACCESS=900_000,EXCHANGE_TTL=60_000,SIG_WINDOW=120_000,PROOF_TTL=120_000,MAX_UNBOUND=128,MAX_BOUND_PER_OWNER=8,MAX_DEVICES=50,WEB_CALLBACK='https://otpanda.github.io/app/';
 export const APPROVE_ACTION=id=>`phone-signin:approve:${id}`;
@@ -280,7 +281,7 @@ async waitTicket({requestId,at,signature}){
   await this.#notify({v:1,type:'decided',ownerId:user.ownerId,requestId,status:'approved'});
   return {status:'approved',delegationId};
  }
- async claim({requestId,verifier,claimNonce,at,signature,kind}){
+ async claim({requestId,verifier,claimNonce,at,signature,kind,platform=UNKNOWN_PLATFORM}){
   if(!KINDS.has(kind)||typeof requestId!=='string'||!ID.test(requestId)||typeof claimNonce!=='string'||!NONCE.test(claimNonce))return undefined;
   const challenge=await pkceChallenge(verifier);if(!challenge)return undefined;
   const now=this.now();
@@ -311,6 +312,8 @@ async waitTicket({requestId,at,signature}){
    this.db.prepare(`UPDATE phone_signin_requests SET claim_nonce=?3,claimed_at=?2,sealed_grant=?4 WHERE request_id=?1 AND status='approved' AND claimed_at IS NULL AND expires_at>?2`).bind(requestId,now,claimNonce,envelope),
    this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,delegation_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?2,g.owner_id,g.delegation_id,g.generation,?5,?3,?3,?4 FROM phone_signin_delegations g JOIN account_security s ON s.owner_id=g.owner_id WHERE g.request_id=?1 AND g.revoked_at IS NULL AND s.generation=g.generation AND ${delegationLineageActive('g')} AND (SELECT count(*) FROM device_sessions WHERE owner_id=g.owner_id AND revoked_at IS NULL AND expires_at>?3)<${MAX_DEVICES} AND EXISTS(SELECT 1 FROM phone_signin_requests r WHERE r.request_id=?1 AND r.claim_nonce=?6)`).bind(requestId,dev,now,now+IDLE,kind,claimNonce),
   ];
+  // The platform report rides in the session batch; the sign-in works the same without it (an older client).
+  stmts.push(...platformStatements(this.db,dev,platform));
   if(exchange)stmts.push(
    this.db.prepare('INSERT INTO browser_exchanges (exchange_id,secret_digest,device_id,challenge,redirect_uri,created_at,expires_at) SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?3)').bind(exchange.tokenId,digestToHex(await digestSecret(exchange.secret)),dev,row.pkce_challenge,WEB_CALLBACK,now,row.expires_at));
   else stmts.push(

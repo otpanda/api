@@ -18,6 +18,7 @@
 import {json,securityHeaders,takeRateLimit} from './sessions.js';
 import {bearerToken} from './http.js';
 import {REQUEST_TTL} from './phone-signin.js';
+import {parsePlatform} from './platform-report.js';
 import {canonicalClientAddress} from './client-address.js';
 const BEGIN_PER_ADDRESS=8;
 const WAIT_TICKET=/^ps1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})$/;
@@ -34,7 +35,7 @@ const SHAPE={
  'wait-ticket':['at','request_id','signature'],
  challenge:[['request_id'],['key_id','request_id']],
  decide:['deny','number','proof','request_id'],
- claim:['at','claim_nonce','kind','request_id','signature','verifier'],
+ claim:[['at','claim_nonce','kind','request_id','signature','verifier'],['at','claim_nonce','kind','platform','request_id','signature','verifier']],
 };
 async function boundedText(request,max){const reader=request.body?.getReader();if(!reader)return '';const chunks=[];let size=0;try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();return undefined;}chunks.push(value);}return new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(chunks.flatMap(c=>Array.from(c))));}catch{return undefined;}finally{reader.releaseLock();}}
 async function body(request,shape){
@@ -129,7 +130,9 @@ export function createPhoneSigninHttp({service,db,origin,resolveUser,connect=nul
    return r?json(r,200,cors):json({error:'invalid_grant'},401,cors);
   }
   if(path==='claim'){
-   const r=await service.claim({requestId:data.request_id,verifier:data.verifier,claimNonce:data.claim_nonce,at:data.at,signature:data.signature,kind:data.kind});
+   // The platform report is optional (older clients send none). Malformed is refused before anything is spent.
+   const platform=parsePlatform(data.platform,{kind:data.kind});if(platform===null)return json({error:'invalid_request'},400,cors);
+   const r=await service.claim({requestId:data.request_id,verifier:data.verifier,claimNonce:data.claim_nonce,at:data.at,signature:data.signature,kind:data.kind,platform});
    return r?json({...r,serverNow:service.now()},200,cors):json({error:'invalid_grant'},401,cors);
   }
   return json({error:'not_found'},404,cors);
