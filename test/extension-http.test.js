@@ -79,3 +79,10 @@ test('config: redirect keys must map to allowlisted exact URIs',async()=>{
  const f=await setup();assert.throws(()=>createExtensionHttp({sessions:f.sessions,extension:f.extension,db:f.db,redirects:{chrome:'https://evil.chromiumapp.org/'}}),TypeError);
  assert.throws(()=>createExtensionHttp({sessions:f.sessions,extension:new NativeSessionService(f.db),db:f.db,redirects:{chrome:R1}}),TypeError);f.db.sqlite.close();
 });
+test('extension exchange stores the platform report; a malformed one is refused before the code is spent',async()=>{
+ const f=await setup(),j=await (await f.call('/auth/extension/begin',{origin:APP,auth:f.web.access,data:await beginBody()})).json(),code=frag(j.redirect).get('code');
+ const bad=await f.call('/auth/extension/exchange',{data:{code,redirect:'chrome',renewal_key:f.pub,verifier,platform:{browser:'chrome',os:'linux',name:'work'}}});assert.equal(bad.status,400,'name is native-only');
+ assert.equal(f.db.sqlite.prepare('SELECT claimed_at FROM native_exchanges').get().claimed_at,null,'refused before the code is spent');
+ const ex=await f.call('/auth/extension/exchange',{data:{code,redirect:'chrome',renewal_key:f.pub,verifier,platform:{browser:'chrome',os:'linux',name:null}}});assert.equal(ex.status,200);
+ const info=f.db.sqlite.prepare('SELECT browser,os,name FROM device_session_info').get();assert.equal(info.browser,'chrome');assert.equal(info.os,'linux');assert.equal(info.name,null);f.db.sqlite.close();
+});

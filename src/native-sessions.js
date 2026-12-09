@@ -6,7 +6,7 @@ import {SESSION_METHOD_JOIN as MJ,SESSION_METHOD_ACTIVE as MA,SESSION_METHOD_JOI
 import {generateAccessToken,parseAccessToken,digestSecret,digestToHex,base64urlDecode} from './tokens.js';
 import {importRenewalKey} from './access-renewal.js';
 import {pkceChallenge} from './browser-exchanges.js';
-import {UNKNOWN_PLATFORM,platformStatement} from './platform-report.js';
+import {UNKNOWN_PLATFORM,platformStatement,platformStatements} from './platform-report.js';
 import {grantStatement} from './seed-sync-signin.js';
 export const NATIVE_REDIRECT='https://otpanda-api.abrahammurciano.workers.dev/app-return';
 export const NATIVE_DOMAIN='otpanda-native-v1',NATIVE_ENDPOINTS=Object.freeze({renew:'POST /auth/native/renew',logout:'POST /auth/native/logout'});
@@ -96,7 +96,8 @@ export class NativeSessionService{
   stmts.push(
    this.db.prepare(`INSERT INTO native_exchange_outcomes(exchange_id,secret_digest,challenge,redirect_uri,renewal_key,device_id,client_kind,owner_id,grant_state,grant_id,grant_sealed,grant_expires_at,created_at,expires_at) SELECT x.exchange_id,x.secret_digest,x.challenge,x.redirect_uri,?1,?2,?3,x.owner_id,CASE WHEN ?4=0 THEN 'none' WHEN EXISTS(SELECT 1 FROM google_enrollment_grants ng WHERE ng.grant_id=?5 AND ng.device_id=?2) THEN 'delivered' ELSE 'unavailable' END,?13,?6,?7,?8,?9 FROM native_exchanges x WHERE x.exchange_id=?10 AND x.claim_nonce=?11 AND EXISTS(SELECT 1 FROM device_access_handles h WHERE h.handle_id=?12)`).bind(renewalKey,dev,this.kind,carried?1:0,grant?grant.tokenId:'',sealed,grantExpiry,at,at+IDLE,c.id,marker,access.tokenId,grant?grant.tokenId:null),
    this.db.prepare('INSERT INTO tx_assert SELECT CASE WHEN EXISTS(SELECT 1 FROM native_exchanges x WHERE x.exchange_id=?1 AND x.claim_nonce=?2) AND EXISTS(SELECT 1 FROM device_access_handles WHERE handle_id=?3) AND EXISTS(SELECT 1 FROM native_exchange_outcomes WHERE exchange_id=?1 AND device_id=?4) THEN 1 ELSE 0 END').bind(c.id,marker,access.tokenId,dev));
-  stmts.push(platformStatement(this.db,dev,'',platform));
+  // Insert-or-ignore first: extension and desktop sessions have no trigger-created row (0088 covers Android only).
+  stmts.push(...platformStatements(this.db,dev,platform));
   let results;try{results=await this.db.batch(stmts);}catch{return replay();} // assert rollback or the UNIQUE(exchange_id) backstop: this attempt committed nothing
   const delivered=!!carried&&results[mintIndex].meta.changes>=1;
   const out={deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE,grantState:!carried?'none':delivered?'delivered':'unavailable'};
