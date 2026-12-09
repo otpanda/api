@@ -68,7 +68,7 @@ export class DeviceSessionService {
       // Consume the approval and record recognition in the same transaction.
       // Both require the exact new device row; a replayed approval changes 0.
       this.db.prepare('UPDATE pending_logins SET consumed_at=?2 WHERE pending_id=?1 AND secret_digest=?3 AND consumed_at IS NULL AND approved_at IS NOT NULL AND EXISTS (SELECT 1 FROM device_sessions WHERE device_id=?4)').bind(pend?.id??'',now,pend?.digest??'',deviceId),
-      this.db.prepare('INSERT INTO recognized_browsers (recognition_id,secret_digest,owner_id,provider_identity_id,generation,created_at) SELECT ?1,?2,d.owner_id,d.provider_identity_id,d.generation,?4 FROM device_sessions d WHERE length(?1)>0 AND d.device_id=?3 AND d.provider_identity_id IS NOT NULL').bind(fresher?.id??'',fresher?.digest??'',deviceId,now),
+      this.db.prepare('INSERT INTO recognized_browsers (recognition_id,secret_digest,owner_id,provider_identity_id,generation,created_at) SELECT ?1,?2,d.owner_id,NULL,d.generation,?4 FROM device_sessions d WHERE length(?1)>0 AND d.device_id=?3').bind(fresher?.id??'',fresher?.digest??'',deviceId,now),
       // The self-declared platform report, best effort at the END: the result checks above are positional.
       ...platformStatements(this.db,deviceId,platform),
     ]);
@@ -79,7 +79,7 @@ export class DeviceSessionService {
       if(results[0]/*exact-count-ok*/.meta.changes===1)await this.revoke({ownerId:proof.ownerId,deviceId});
       return undefined;
     }
-    return {deviceId,refresh:refresh.token,refreshExpiresAt:now+IDLE,code:exchange.token};
+    return {deviceId,refresh:refresh.token,refreshExpiresAt:now+IDLE,code:exchange.token,...(fresher&&results[6].meta.changes===1?{recognition:fresher.token}:{})};
   }
   async authenticate(token){
     const t=await tokenDigest(token);if(!t)return undefined;const now=this.now();

@@ -40,9 +40,9 @@ async function signedIn(){
  const call=(op,b,headers={})=>dk.fetch(new Request(API+'/v1/manage/device-key/'+op,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+body.access,...headers},body:JSON.stringify(b)}),{clientAddress:'2.2.2.2'});
  return{...f,r,body,call,dk};
 }
-test('google/complete adds only the optional enroll_grant; no strong-method accounts get one, others never',async()=>{const f=await signedIn();assert.equal(f.r.status,200);assert.deepEqual(Object.keys(f.body).sort(),['access','access_expires_at','device_id','enroll_grant']);assert.match(f.body.enroll_grant,/^otpda_[A-Za-z0-9_-]{55}$/);
+test('google/complete adds only the optional enroll_grant and account-level recognition; no strong-method accounts get a grant, others never',async()=>{const f=await signedIn();assert.equal(f.r.status,200);assert.deepEqual(Object.keys(f.body).sort(),['access','access_expires_at','device_id','enroll_grant','recognition']);assert.match(f.body.enroll_grant,/^otpda_[A-Za-z0-9_-]{55}$/);
  f.db.sqlite.prepare("INSERT INTO passkey_credentials(credential_id,owner_id,public_key,counter,transports,device_type,backed_up,created_at) SELECT 'c',owner_id,x'00',0,'[]','singleDevice',0,1 FROM accounts LIMIT 1").run();
- const nonce=(await (await f.post('/auth/native/google/begin','')).json()).nonce,r2=await f.post('/auth/native/google/complete',{id_token:await idToken({nonce}),renewal_key:await newKey()});assert.deepEqual(Object.keys(await r2.json()).sort(),['access','access_expires_at','device_id']);});
+ const nonce=(await (await f.post('/auth/native/google/begin','')).json()).nonce,r2=await f.post('/auth/native/google/complete',{id_token:await idToken({nonce}),renewal_key:await newKey()});assert.deepEqual(Object.keys(await r2.json()).sort(),['access','access_expires_at','device_id','recognition']);});
 test('device-key HTTP end to end: begin, finish, replay, status, method_exists, exact key sets, origin and web-token refusal',async()=>{
  const f=await signedIn(),k=await ecKey(),digest=await hashText(JSON.stringify(k.jwk));
  assert.equal((await f.call('enroll-begin',{publicJwk:k.jwk,grant:f.body.enroll_grant},{Origin:'https://otpanda.github.io'})).status,403);

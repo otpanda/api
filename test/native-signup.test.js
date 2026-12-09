@@ -24,7 +24,7 @@ test('native signup: email code, OS passkey registration with the android origin
  const f=fixture(),key=await newKey(),a=authenticator(),{r}=await toCeremony(f,key);assert.equal(r.status,200);const c=await r.json();
  assert.equal(c.options.rp.id,'otpanda.github.io');assert.ok(c.token);
  const fin=await f.post(E+'finish',{renewal_key:key,token:c.token,response:a.registration({origin:ORIGIN,expected:c.options.challenge})});assert.equal(fin.status,200);
- const d=await fin.json();assert.deepEqual(Object.keys(d).sort(),['access','access_expires_at','device_id']);
+ const d=await fin.json();assert.deepEqual(Object.keys(d).sort(),['access','access_expires_at','device_id','recognition']);assert.match(d.recognition,/^otpda_/,'signup issuance mints account-level recognition');assert.equal(f.db.sqlite.prepare('SELECT provider_identity_id p FROM recognized_browsers').get().p,null);
  const s=f.db.sqlite.prepare('SELECT client_kind,credential_id FROM device_sessions WHERE device_id=?').get(d.device_id);assert.equal(s.client_kind,'android');assert.equal(s.credential_id,a.credential.id);
  assert.equal(f.db.sqlite.prepare('SELECT public_key p FROM native_keys').get().p,key);
  assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM accounts').get().n,1);

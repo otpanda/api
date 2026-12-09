@@ -142,7 +142,7 @@ export class NativeSessionService{
    this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,credential_id,provider_identity_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?1,?2,NULL,${link},?4,'${this.kind}',?5,?5,?6 WHERE ${link} IS NOT NULL AND EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=?2 AND s.generation=?4) AND (SELECT count(*) FROM device_sessions WHERE owner_id=?2 AND revoked_at IS NULL AND expires_at>?5)<${MAX_DEVICES} AND (${strong===true?'1=1 OR ':''}${protectionGuard({owner:'?2',gen:'?4',link,recId:'?9',recDigest:'?10',pendId:'?11',pendDigest:'?12',challenge:'?13',binding:'?14',now:'?5'})})`).bind(dev,ownerId,null,generation,at,at+IDLE,issuer,subject,recognition?.id??'',recognition?.digest??'',pending?.id??'',pending?.digest??'',pending?.challenge??'',pending?.binding??''),
    this.db.prepare('INSERT INTO native_keys (device_id,public_key,created_at) SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?1)').bind(dev,renewalKey,at),
    this.db.prepare('INSERT INTO device_access_handles (handle_id,secret_digest,device_id,created_at,expires_at) SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM native_keys WHERE device_id=?3)').bind(access.tokenId,hash,dev,at,at+ACCESS),
-   this.db.prepare('INSERT INTO recognized_browsers (recognition_id,secret_digest,owner_id,provider_identity_id,generation,created_at) SELECT ?1,?2,d.owner_id,d.provider_identity_id,d.generation,?4 FROM device_sessions d WHERE length(?1)>0 AND d.device_id=?3 AND d.provider_identity_id IS NOT NULL AND EXISTS(SELECT 1 FROM device_access_handles WHERE device_id=?3)').bind(newRecognition?.id??'',newRecognition?.digest??'',dev,at),
+   this.db.prepare('INSERT INTO recognized_browsers (recognition_id,secret_digest,owner_id,provider_identity_id,generation,created_at) SELECT ?1,?2,d.owner_id,NULL,d.generation,?4 FROM device_sessions d WHERE length(?1)>0 AND d.device_id=?3 AND EXISTS(SELECT 1 FROM device_access_handles WHERE device_id=?3)').bind(newRecognition?.id??'',newRecognition?.digest??'',dev,at),
    this.db.prepare('UPDATE pending_logins SET consumed_at=?2 WHERE pending_id=?1 AND secret_digest=?3 AND consumed_at IS NULL AND approved_at IS NOT NULL AND EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?4)').bind(pending?.id??'',at,pending?.digest??'',dev),
    platformStatement(this.db,dev,ownerId,platform),
   ]);
@@ -152,20 +152,28 @@ export class NativeSessionService{
  }
  // Passkey native device: proof comes from a just-verified discoverable assertion (<=120 s). Credential, generation and device cap are
  // re-checked inside the write. A passkey is itself a strong method, so the extra-verification gate does not apply.
- async issuePasskey({proof,renewalKey,platform=UNKNOWN_PLATFORM,enroll}){
+ async issuePasskey({proof,renewalKey,recognition,platform=UNKNOWN_PLATFORM,enroll}){
   if(this.kind!=='android'||!await importRenewalKey(renewalKey)||!proof||proof.purpose!=='authenticate'||typeof proof.ownerId!=='string'||typeof proof.credentialId!=='string'||!Number.isSafeInteger(proof.generation)||!Number.isSafeInteger(proof.verifiedAt))return undefined;
   const at=this.now();if(proof.verifiedAt>at||at-proof.verifiedAt>=120_000)return undefined;
+  // Account-level recognition: a passkey sign-in is itself a fresh strong
+  // authentication, so every issuance remembers the install unless it already
+  // holds a valid account-level token.
+  const parsedRec=typeof recognition==='string'?parseAccessToken(recognition):undefined;
+  const recog=parsedRec?{id:parsedRec.tokenId,digest:digestToHex(await digestSecret(parsedRec.secret))}:undefined;
+  const valid=recog?await this.db.prepare('SELECT 1 x FROM recognized_browsers r WHERE r.recognition_id=?1 AND r.secret_digest=?2 AND r.owner_id=?3 AND r.generation=?4 AND r.revoked_at IS NULL AND r.provider_identity_id IS NULL').bind(recog.id,recog.digest,proof.ownerId,proof.generation).first():null;
+  const fresh=valid?undefined:generateAccessToken(),freshDigest=fresh?digestToHex(await digestSecret(fresh.secret)):undefined;
   const dev=generateAccessToken().tokenId,access=generateAccessToken(),hash=digestToHex(await digestSecret(access.secret));
   const grant=enroll?await grantStatement(this.db,{deviceId:dev,ownerId:proof.ownerId,generation:proof.generation,credentialId:proof.credentialId,enroll,now:at}).catch(()=>undefined):undefined;
   const results=await this.db.batch([
    this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,credential_id,provider_identity_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?1,?2,?3,NULL,?4,'${this.kind}',?5,?5,?6 WHERE EXISTS(SELECT 1 FROM passkey_credentials p WHERE p.credential_id=?3 AND p.owner_id=?2 AND p.revoked_at IS NULL) AND EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=?2 AND s.generation=?4) AND (SELECT count(*) FROM device_sessions WHERE owner_id=?2 AND revoked_at IS NULL AND expires_at>?5)<${MAX_DEVICES}`).bind(dev,proof.ownerId,proof.credentialId,proof.generation,at,at+IDLE),
    this.db.prepare('INSERT INTO native_keys (device_id,public_key,created_at) SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM device_sessions WHERE device_id=?1)').bind(dev,renewalKey,at),
    this.db.prepare('INSERT INTO device_access_handles (handle_id,secret_digest,device_id,created_at,expires_at) SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM native_keys WHERE device_id=?3)').bind(access.tokenId,hash,dev,at,at+ACCESS),
+   this.db.prepare('INSERT INTO recognized_browsers (recognition_id,secret_digest,owner_id,provider_identity_id,generation,created_at) SELECT ?1,?2,?3,NULL,?4,?5 WHERE length(?1)>0 AND EXISTS(SELECT 1 FROM device_access_handles WHERE device_id=?6)').bind(fresh?.tokenId??'',freshDigest??'',proof.ownerId,proof.generation,at,dev),
    platformStatement(this.db,dev,proof.ownerId,platform),
   ]);
   if(results[2].meta.changes<1)return undefined;
   const seed=await writeGrant(grant);
-  return {deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE,...(seed?{seedEnrollGrant:grant.token,seedEnrollGrantExpiresAt:grant.expiresAt}:{})};
+  return {deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE,...(fresh&&results[3].meta.changes>=1?{recognition:fresh.token}:{}),...(seed?{seedEnrollGrant:grant.token,seedEnrollGrantExpiresAt:grant.expiresAt}:{})};
  }
  // Oracle-free: the response shape is identical whether or not the device exists. A row is stored only for an active native device
  // and only under the outstanding cap. The nonce alone grants nothing; it must be signed with the bound key.

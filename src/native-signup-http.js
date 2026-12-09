@@ -35,7 +35,7 @@ export function createNativeSignupHttp({db,signupEmail,handoff,native,clock=Date
    const platform=parsePlatform(d.platform,{kind:'android'});if(platform===null)return failure(400,'invalid_request');
    let proof;try{proof=await handoff.verifyNative({token:d.token,response:d.response,cookieBinding});}catch{return failure(401,'invalid_grant');}
    const dev=proof&&await native.issuePasskey({proof,renewalKey:d.renewal_key,platform});
-   return dev?json({device_id:dev.deviceId,access:dev.access,access_expires_at:dev.accessExpiresAt},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');
+   return dev?json({device_id:dev.deviceId,access:dev.access,access_expires_at:dev.accessExpiresAt,...(dev.recognition?{recognition:dev.recognition}:{})},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');
   }
   let email;try{email=canonicalAccountEmail(d.email);}catch{return failure(400,'invalid_request');}
   if(p.endsWith('/email')){

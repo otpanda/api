@@ -102,16 +102,16 @@ export function createNativeHttp({sessions,native,db,google,passkeys,assetFinger
    if(p==='/auth/native/passkey/begin'||p==='/auth/native/passkey/complete'){
     // OS Credential Manager sign-in. Discoverable ceremony bound to this install's renewal key; no Origin, no cookie. Fails closed if not wired.
     if(!passkeys)return failure(503,'unavailable');
-    const begin=p.endsWith('/begin'),d=await jsonBody(request,[begin?'renewal_key':'renewal_key,response,token'],16384,begin?['enroll']:['platform','enroll']);
+    const begin=p.endsWith('/begin'),d=await jsonBody(request,[begin?'renewal_key':'renewal_key,response,token'],16384,begin?['enroll']:['platform','enroll','recognition']);
     if(!d||typeof d.renewal_key!=='string'||!d.renewal_key||d.renewal_key.length>512||!await importRenewalKey(d.renewal_key))return failure(400,'invalid_request');// bad key refused before any OS prompt
     const enroll=await parseEnroll(d.enroll);if(enroll===null)return failure(400,'invalid_request');
     const binding=passkeyBinding(d.renewal_key,enroll);
     if(begin){const c=await passkeys.begin({purpose:'authenticate',binding});return c?json({token:c.token,options:c.options,expires_at:c.expiresAt},200,{'Cache-Control':'no-store'}):failure(503,'unavailable');}
-    if(typeof d.token!=='string'||d.token.length>200||!d.response||typeof d.response!=='object'||Array.isArray(d.response))return failure(400,'invalid_request');
+    if(typeof d.token!=='string'||d.token.length>200||!d.response||typeof d.response!=='object'||Array.isArray(d.response)||(d.recognition!==undefined&&(typeof d.recognition!=='string'||d.recognition.length>200)))return failure(400,'invalid_request');
     const platform=parsePlatform(d.platform,{kind:'android'});if(platform===null)return failure(400,'invalid_request');
     let proof;try{proof=await passkeys.finishAuthentication({token:d.token,binding,response:d.response});}catch{return failure(401,'invalid_grant');}
-    const dev=proof&&await native.issuePasskey({proof,renewalKey:d.renewal_key,platform,enroll});
-    return dev?json({device_id:dev.deviceId,access:dev.access,access_expires_at:dev.accessExpiresAt,...(dev.seedEnrollGrant?{seed_enroll_grant:dev.seedEnrollGrant,seed_enroll_grant_expires_at:dev.seedEnrollGrantExpiresAt}:{})},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');
+    const dev=proof&&await native.issuePasskey({proof,renewalKey:d.renewal_key,recognition:d.recognition,platform,enroll});
+    return dev?json({device_id:dev.deviceId,access:dev.access,access_expires_at:dev.accessExpiresAt,...(dev.recognition?{recognition:dev.recognition}:{}),...(dev.seedEnrollGrant?{seed_enroll_grant:dev.seedEnrollGrant,seed_enroll_grant_expires_at:dev.seedEnrollGrantExpiresAt}:{})},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');
    }
    if(p==='/auth/native/exchange'){
     const d=await jsonBody(request,['code,redirect_uri,renewal_key,verifier'],4096,true);if(!d)return failure(400,'invalid_request');
