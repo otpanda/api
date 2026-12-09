@@ -68,3 +68,10 @@ test('a Google grant cannot be spent by a passkey-signed session, and a passkey 
  if(c){const sig=base64urlEncode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},k.kp.privateKey,seedSyncProofMessage('seed-sync-enroll',c.challenge))));
   assert.equal(await f.seed.enrollFinish({user:{ownerId:'o1',deviceId:d.device_id,generation:0},token:c.token,signature:sig}),undefined,'a null-credential grant never enrolls on a non-Google session');}
  assert.equal(f.q('SELECT count(*) n FROM seed_sync_keys').n,0);f.db.sqlite.close();});
+test('a grant that cannot be written never blocks the sign-in: Google gets its session and just no offline grant',async()=>{
+ const f=await mixed(),k=await deviceKey();
+ f.db.sqlite.exec('DROP TABLE seed_sync_signin_grants');
+ const r=await f.signIn({enroll:body(k)}),d=await r.json();
+ assert.equal(r.status,200);assert.ok(d.access);assert.equal(d.seed_enroll_grant,undefined);
+ assert.equal(f.q('SELECT count(*) n FROM device_sessions WHERE device_id=?',d.device_id).n,1);
+ f.db.sqlite.close();});
