@@ -183,3 +183,11 @@ test('mounted in the identity runtime unconditionally (no readiness switch), tok
   await app.cleanup();
  }finally{db.sqlite.close();}
 });
+test('desktop exchange stores the platform report; a malformed one is refused before the code is spent',async()=>{
+ const f=await setup(),j=await (await f.call('/auth/desktop/begin',{origin:APP,auth:f.web.access,data:await beginBody()})).json(),code=query(j.redirect).get('code');
+ const platform={browser:null,os:'linux',name:'Workstation'};
+ const bad=await f.call('/auth/desktop/exchange',{data:{code,redirect_uri:REDIR,renewal_key:f.k.pub,verifier,platform:{browser:'chrome',os:'linux',name:null}}});assert.equal(bad.status,400,'browser on a native report');
+ assert.equal(f.q('SELECT claimed_at FROM native_exchanges').claimed_at,null,'refused before the code is spent');
+ const ex=await f.call('/auth/desktop/exchange',{data:{code,redirect_uri:REDIR,renewal_key:f.k.pub,verifier,platform}});assert.equal(ex.status,200);
+ const info=f.q('SELECT browser,os,name FROM device_session_info');assert.equal(info.browser,null);assert.equal(info.os,'linux');assert.equal(info.name,'Workstation');f.db.sqlite.close();
+});

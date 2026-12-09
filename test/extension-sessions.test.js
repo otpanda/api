@@ -112,3 +112,10 @@ test('extension exchange requires its live minting web device, never null source
   assert.equal(f.q("SELECT count(*) n FROM device_sessions WHERE client_kind='extension'").n,0);f.db.sqlite.close();
  }
 });
+test('extension exchange stores the platform report (insert, no trigger row); absent stores none',async()=>{
+ const f=await fixture(),k=await newKey(),m=await f.ext.mint({sourceDeviceId:f.web.deviceId,challenge:await pkceChallenge(verifier),redirectUri:REDIR});
+ const r=await f.ext.exchange({code:m.code,verifier,redirectUri:REDIR,renewalKey:k.pub,platform:{browser:'chrome',os:'windows',name:null}});assert.ok(r);
+ const info=f.q('SELECT browser,os,name FROM device_session_info');assert.equal(info.browser,'chrome');assert.equal(info.os,'windows');assert.equal(info.name,null);
+ f.db.sqlite.close();
+ const g=await fixture();assert.ok(await g.bind(g.ext,await newKey(),REDIR));assert.equal(g.q('SELECT count(*) n FROM device_session_info').n,0);g.db.sqlite.close();
+});

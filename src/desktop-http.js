@@ -10,6 +10,7 @@ import {bearerToken} from './http.js';
 import {createDeviceSessionAuth} from './device-session-auth.js';
 import {importRenewalKey} from './access-renewal.js';
 import {DESKTOP_DOMAIN,desktopRedirect} from './native-sessions.js';
+import {parsePlatform} from './platform-report.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',OPAQUE=/^[A-Za-z0-9_-]{43}$/;
 const cors={'Access-Control-Allow-Origin':APP,Vary:'Origin'},nostore={'Cache-Control':'no-store'};
 const fail=(status,error,extra={})=>json({error},status,{...nostore,...extra});
@@ -52,9 +53,11 @@ export function createDesktopHttp({sessions,desktop,db,clock=Date.now}={}){
   if(!dskAuth.originAllowed(request))return fail(403,'forbidden');
   if(!(await takeRateLimit(db,'dsk:'+p+':'+clientAddress,{now:clock(),limit:30})).allowed)return fail(429,'rate_limited');
   if(p==='/auth/desktop/exchange'){
-   const d=await body(request,['code,redirect_uri,renewal_key,verifier']);
+   const d=await body(request,['code,redirect_uri,renewal_key,verifier','code,platform,redirect_uri,renewal_key,verifier']);
    if(!d||!desktopRedirect(d.redirect_uri)||typeof d.renewal_key!=='string'||d.renewal_key.length>512||!await importRenewalKey(d.renewal_key))return fail(400,'invalid_request');
-   const r=await desktop.exchange({code:d.code,verifier:d.verifier,redirectUri:d.redirect_uri,renewalKey:d.renewal_key});
+   // The platform report is optional (older clients send none). A malformed one is refused before the code is spent.
+   const platform=parsePlatform(d.platform,{kind:'desktop'});if(platform===null)return fail(400,'invalid_request');
+   const r=await desktop.exchange({code:d.code,verifier:d.verifier,redirectUri:d.redirect_uri,renewalKey:d.renewal_key,platform});
    return r?(r.outcome==='existing'?json({device_id:r.deviceId,outcome:'existing',grant_state:r.grantState,...(r.enrollGrant?{enroll_grant:r.enrollGrant,enroll_grant_expires_at:r.enrollGrantExpiresAt}:{})},200,nostore):json({device_id:r.deviceId,access:r.access,access_expires_at:r.accessExpiresAt,grant_state:r.grantState,...(r.enrollGrant?{enroll_grant:r.enrollGrant,enroll_grant_expires_at:r.enrollGrantExpiresAt}:{})},200,nostore)):fail(401,'invalid_grant');
   }
   if(p==='/auth/desktop/challenge'){
