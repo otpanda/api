@@ -148,6 +148,8 @@ export class SeedSync {
    const f=await this.#finishSigned('seed-sync-snapshot',{user,token,signature},r=>({ownerId:r.owner_id,keyId:r.key_id,deviceId:r.device_id,generation:r.generation,epoch:r.epoch,challenge:r.nonce,expiresAt:r.expires_at}));
    if(!f||f.error)return f;
    const {row}=f,now=this.now();
+   // Heal pre-migration rows first, so a pending row is never reported unsupported when a pull could fix it (otpanda/app#501).
+   if(await this.metadataPending())await this.backfillMetadata();
    const rows=(await this.db.prepare(`SELECT COALESCE(o.revision,0) AS revision,s.entry_id,s.seed_version,s.algorithm,s.digits,s.period,s.seed_bytes FROM accounts a LEFT JOIN seed_sync_owner o ON o.owner_id=a.owner_id LEFT JOIN totp_seeds s ON s.owner_id=a.owner_id WHERE a.owner_id=?1 ORDER BY s.entry_id LIMIT ${SNAPSHOT_CAP+1}`).bind(row.owner_id).all()).results;
    const real=rows.filter(r=>r.entry_id!=null),complete=real.length<=SNAPSHOT_CAP,use=real.slice(0,SNAPSHOT_CAP),entries=[],unsupported=[];
    for(const r of use){const why=representable(r);if(why)unsupported.push({entryId:r.entry_id,reason:why});else entries.push({entryId:r.entry_id,seedVersion:r.seed_version,algorithm:r.algorithm,digits:r.digits,period:r.period});}
@@ -174,6 +176,8 @@ export class SeedSync {
    if(!f||f.error)return f;
    const {row}=f,client=await importClientEphemeral(row.ephemeral_key),requested=JSON.parse(row.entries);
    if(!client)return;
+   // Same heal as the snapshot: a client that goes straight to batch must not see a pending row as unsupported (otpanda/app#501).
+   if(await this.metadataPending())await this.backfillMetadata();
    const challengeDigest=await hashText(row.nonce),ephemeralDigest=f.ch.ephemeralDigest;
    const items=[],results=[];
    try{
