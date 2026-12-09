@@ -1,6 +1,7 @@
 // Internal persistent-session store. No cookie, CORS or token exchange endpoint.
 // Only this server may pass results of cryptographic verification to issue().
 import {protectionGuard} from './extra-verification.js';
+import {UNKNOWN_PLATFORM,platformStatements} from './platform-report.js';
 import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA,proofMethod,methodInsert} from './session-method.js';
 import { generateAccessToken, parseAccessToken, digestSecret, digestToHex } from './tokens.js';
 // Storage safety ceilings are checked inside the write, not a racy preflight.
@@ -34,7 +35,7 @@ export class DeviceSessionService {
   // Login completion commits the new device and its PKCE exchange together.
   // A prior refresh is authority only for retiring that same owner's web device.
   // No refresh material or prior device id comes from the app request body.
-  async issueBrowserLogin({proof,browserBindingDigest,priorRefresh,challenge,redirectUri,deadline,protection}) {
+  async issueBrowserLogin({proof,browserBindingDigest,priorRefresh,challenge,redirectUri,deadline,protection,platform=UNKNOWN_PLATFORM}) {
     const redirect='https://otpanda.github.io/app/';
     if(!Number.isSafeInteger(deadline)||redirectUri!==redirect||typeof challenge!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(challenge)||!/^[a-f0-9]{64}$/.test(browserBindingDigest??''))return undefined;
     const method=proofMethod(proof);
@@ -68,6 +69,8 @@ export class DeviceSessionService {
       // Both require the exact new device row; a replayed approval changes 0.
       this.db.prepare('UPDATE pending_logins SET consumed_at=?2 WHERE pending_id=?1 AND secret_digest=?3 AND consumed_at IS NULL AND approved_at IS NOT NULL AND EXISTS (SELECT 1 FROM device_sessions WHERE device_id=?4)').bind(pend?.id??'',now,pend?.digest??'',deviceId),
       this.db.prepare('INSERT INTO recognized_browsers (recognition_id,secret_digest,owner_id,provider_identity_id,generation,created_at) SELECT ?1,?2,d.owner_id,d.provider_identity_id,d.generation,?4 FROM device_sessions d WHERE length(?1)>0 AND d.device_id=?3 AND d.provider_identity_id IS NOT NULL').bind(fresher?.id??'',fresher?.digest??'',deviceId,now),
+      // The self-declared platform report, best effort at the END: the result checks above are positional.
+      ...platformStatements(this.db,deviceId,platform),
     ]);
     const needsConsume=!!pend,needsRec=!!fresher&&method.credentialId===null;
     if(results.slice(0,4).some(r=>r/*exact-count-ok*/.meta.changes!==1)||(needsConsume&&results[5].meta.changes<1)||(needsRec&&results[6].meta.changes!==1)) {

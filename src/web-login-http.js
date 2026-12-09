@@ -2,6 +2,7 @@
 import {json,securityHeaders,cookie,readCookie,takeRateLimit} from './sessions.js';
 import {generateAccessToken,base64urlEncode} from './tokens.js';
 import {REFRESH_COOKIE} from './browser-session-http.js';
+import {parsePlatform} from './platform-report.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',REDIRECT=APP+'/app/';
 const BIND='__Host-otpanda_login',CSRF='__Host-otpanda_login_csrf',OPAQUE=/^[A-Za-z0-9_-]{43}$/;
 const cors={'Access-Control-Allow-Origin':APP,Vary:'Origin'};
@@ -23,8 +24,12 @@ export function createWebLoginHttp({db,login,clock=Date.now}={}){
   const rate=await takeRateLimit(db,'web-login:'+path+':'+clientAddress,{now:clock(),limit:15});if(!rate.allowed)return json({error:'rate_limited'},429,{...(verify?cors:{}),'Retry-After':String(rate.retryAfter)});
   if(path==='/auth/login/start'){
    if(request.method!=='GET')return invalid(405);
-   const q=url.searchParams;if([...q.keys()].sort().join(',')!=='challenge,redirect_uri,state'||!OPAQUE.test(q.get('challenge'))||!OPAQUE.test(q.get('state'))||q.get('redirect_uri')!==REDIRECT)return invalid();
-   const previous=readCookie(request,'__Host-otpanda_browser'),binding=/^otpda_[A-Za-z0-9_-]{55}$/.test(previous??'')?previous:generateAccessToken().token,c=await login.beginBrowser({cookieBinding:binding,challenge:q.get('challenge'),state:q.get('state'),redirectUri:REDIRECT});if(!c)return invalid();
+   const q=url.searchParams,keys=[...q.keys()].sort().join(',');
+   if((keys!=='challenge,redirect_uri,state'&&keys!=='challenge,platform,redirect_uri,state')||!OPAQUE.test(q.get('challenge'))||!OPAQUE.test(q.get('state'))||q.get('redirect_uri')!==REDIRECT)return invalid();
+   // The platform report is optional (older clients send none). A malformed one is refused before anything is spent.
+   let platform;
+   if(q.has('platform')){const raw=q.get('platform');if(raw.length>256)return invalid();try{platform=parsePlatform(JSON.parse(raw),{kind:'web'});}catch{return invalid();}if(platform===null)return invalid();}
+   const previous=readCookie(request,'__Host-otpanda_browser'),binding=/^otpda_[A-Za-z0-9_-]{55}$/.test(previous??'')?previous:generateAccessToken().token,c=await login.beginBrowser({cookieBinding:binding,challenge:q.get('challenge'),state:q.get('state'),redirectUri:REDIRECT,...(platform?{platform}:{})});if(!c)return invalid();
    // Fragment payload is data, never script. App validates state/RP/options.
    const target=new URL(REDIRECT);target.hash=new URLSearchParams({login:base64urlEncode(new TextEncoder().encode(JSON.stringify(c))),state:q.get('state')}).toString();
    const headers=new Headers({...securityHeaders,Location:target.href});headers.append('Set-Cookie',cookie(BIND,binding,120));headers.append('Set-Cookie',cookie('__Host-otpanda_browser',binding,2147483647));return new Response(null,{status:303,headers});

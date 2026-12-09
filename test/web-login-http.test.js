@@ -37,3 +37,18 @@ test('same-origin completion alone uses prior HttpOnly refresh; failure leaves i
  assert.ok(result.headers.getSetCookie().some(c=>c.startsWith('__Host-otpanda_device=')&&!c.includes(old.refresh)));
  assert.equal(result.headers.get('location').includes(old.refresh),false);x.db.sqlite.close();
 });
+test('start accepts the optional platform report and completion records it',async()=>{
+ const x=await setup(),platform=JSON.stringify({browser:'chrome',os:'mac',name:null});
+ const q=new URLSearchParams({challenge:x.context.challenge,state:x.context.state,redirect_uri:REDIRECT,platform});
+ const r=await x.http.fetch(new Request(API+'/auth/login/start?'+q),metadata);assert.equal(r.status,303);
+ assert.equal(JSON.parse(x.db.sqlite.prepare('SELECT platform FROM web_login_starts').get().platform).browser,'chrome');
+ const cookie=r.headers.get('set-cookie').split(';')[0],q2=new URLSearchParams(new URL(r.headers.get('location')).hash.slice(1)),c=JSON.parse(Buffer.from(q2.get('login'),'base64url'));
+ const v=await x.http.fetch(new Request(API+'/auth/login/verify',{method:'POST',headers:{Origin:APP,'Content-Type':'application/json'},body:JSON.stringify({token:c.token,response:x.assertion(c)})}),metadata);assert.equal(v.status,200);
+ const h={...await v.json(),cookie},done=await completion(x,h);assert.equal(done.status,303);
+ const info=x.db.sqlite.prepare('SELECT browser,os,name FROM device_session_info').get();assert.equal(info.browser,'chrome');assert.equal(info.os,'mac');assert.equal(info.name,null);x.db.sqlite.close();
+});
+test('a malformed platform report is refused before the ceremony begins',async()=>{
+ const x=await setup(),base='challenge='+x.context.challenge+'&state='+x.context.state+'&redirect_uri='+encodeURIComponent(REDIRECT);
+ for(const p of ['{bad','{"browser":"netscape","os":"mac","name":null}','{"browser":"chrome","os":"mac","name":"work"}','{"browser":"chrome","os":"mac"}','{"browser":"chrome","os":"mac","name":null,"x":1}','x'.repeat(300)])assert.equal((await x.http.fetch(new Request(API+'/auth/login/start?'+base+'&platform='+encodeURIComponent(p)),metadata)).status,400,p.slice(0,30));
+ assert.equal(x.db.sqlite.prepare('SELECT count(*) n FROM web_login_starts').get().n,0);x.db.sqlite.close();
+});
