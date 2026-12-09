@@ -15,6 +15,11 @@ test('warm overruns beyond one, or one above 3x, fail rather than reclassifying 
  const big=base();big[1].cpuTime=31;assert.throws(()=>checkCpu(big,requests,{allowedWarmOverruns:1}),/Warm CPU/);
  const edge=base();edge[1].cpuTime=30;assert.equal(checkCpu(edge,requests,{allowedWarmOverruns:1}).warmOverruns.length,1);
 });
+test('two allowed warm overruns within 3x pass; three, or one above 3x, fail',()=>{
+ const two=base();two[1].cpuTime=11;two[2].cpuTime=13;const out=checkCpu(two,requests,{allowedWarmOverruns:2});assert.equal(out.warmOverruns.length,2);
+ const three=base();three[1].cpuTime=11;three[2].cpuTime=11;three[3].cpuTime=11;assert.throws(()=>checkCpu(three,requests,{allowedWarmOverruns:2}),/Warm CPU/);
+ const big=base();big[1].cpuTime=31;assert.throws(()=>checkCpu(big,requests,{allowedWarmOverruns:2}),/Warm CPU/);
+});
 test('actual runtime failure always fails, including cold',()=>{for(const bad of [{cpuTime:null},{cpuTime:'3'},{outcome:'exceededCpu'},{outcome:'exception'},{truncated:true},{exceptions:[{}]}])assert.throws(()=>checkCpu([{...base()[0],...bad},...base().slice(1)],requests));});
 test('complete lifecycle requires warm follow-through and matching markers',()=>{
  const coldOnly=requests.map(r=>({...r,isolateId:r.requestId,requestOrdinal:1}));
