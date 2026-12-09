@@ -10,11 +10,11 @@ const parse=async token=>{const p=parseAccessToken(token);return p?{id:p.tokenId
 const context=r=>({ownerId:'google-continuation',recordId:r.continuation_id,serviceId:'https://accounts.google.com',receivedAt:r.created_at,expiresAt:r.expires_at});
 export class GoogleContinuation {
  constructor(db,{cipher,clock=Date.now,deliver,allowEmailVerification=false,passkeys=new PasskeyService(db,{clock})}={}){Object.assign(this,{db,cipher,clock,deliver,passkeys,allowEmailVerification});this.identity=new AccountIdentityService(db,{clock});}
- async create({identity,binding,challenge,appState,remember,link}){
+ async create({identity,binding,challenge,appState,remember,link,platform}){
   const rows=(await this.db.prepare('SELECT owner_id FROM account_mailbox_keys WHERE mailbox_key=?1 LIMIT 2').bind(mailboxKey(identity.email)).all()).results;if(rows.length>1||(!rows.length&&!this.allowEmailVerification))return;
   // Signed-in link: the bound owner must be the one that owns this mailbox. Never a sign-in, never email verification.
   if(link&&(rows.length!==1||rows[0].owner_id!==link.ownerId))return;
-  const now=this.clock(),secret=generateAccessToken(),p=await parse(secret.token),r={continuation_id:p.id,created_at:now,expires_at:now+TTL},data={identity,challenge,appState,remember,ownerId:rows[0]?.owner_id??null,...(link?{linkOnly:{deviceId:link.deviceId,generation:link.generation}}:{})};
+  const now=this.clock(),secret=generateAccessToken(),p=await parse(secret.token),r={continuation_id:p.id,created_at:now,expires_at:now+TTL},data={identity,challenge,appState,remember,ownerId:rows[0]?.owner_id??null,...(platform?{platform}:{}),...(link?{linkOnly:{deviceId:link.deviceId,generation:link.generation}}:{})};
   const envelope=await this.cipher.encrypt(JSON.stringify(data),context(r));await this.db.prepare('INSERT INTO google_continuations VALUES(?1,?2,?3,?4,?5,?6)').bind(p.id,p.hash,await hashText(binding),JSON.stringify(envelope),now,now+TTL).run();return{token:secret.token,email:identity.email,kind:link?'link-only':data.ownerId?'link':'email',expiresAt:now+TTL};
  }
  async read(token){const p=await parse(token);if(!p)return;const now=this.clock(),r=await this.db.prepare('SELECT * FROM google_continuations WHERE continuation_id=?1 AND secret_digest=?2 AND created_at<=?3 AND expires_at>?3').bind(p.id,p.hash,now).first();if(!r)return;return{r,p,data:JSON.parse(await this.cipher.decrypt(JSON.parse(r.envelope),context(r)))};}

@@ -15,7 +15,7 @@ import { createGoogleBrowserFlow } from '../src/google-browser-flow.js';
 import { CodeCipher } from '../src/code-cipher.js';
 import { base64urlEncode } from '../src/tokens.js';
 const encoder = new TextEncoder();
-async function setup({ wrongNonce = false, wrongAudience = false, tamperSignature = false, wrongIssuer = false, expiredToken = false, missingIdToken = false, remember = true, email = 'a@gmail.com', connect, notify } = {}) {
+async function setup({ wrongNonce = false, wrongAudience = false, tamperSignature = false, wrongIssuer = false, expiredToken = false, missingIdToken = false, remember = true, email = 'a@gmail.com', connect, notify, platform } = {}) {
   const db = database();let clockNow=Date.now();
   const sessions = new SessionService(db, { origin: 'https://app.test' });
   const encryptionKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
@@ -40,7 +40,7 @@ async function setup({ wrongNonce = false, wrongAudience = false, tamperSignatur
     return Response.json({ access_token: 'synthetic-provider-token', token_type: 'Bearer', ...(missingIdToken ? {} : { id_token: header + '.' + payload + '.' + base64urlEncode(signature) }) });
   };
   const flow=await createGoogleBrowserRuntime({db,keys:new Map([['test',encryptionKey]]),activeKeyId:'test',clientId:'client.apps.googleusercontent.com',clientSecret:'synthetic-secret',clock:()=>clockNow,connect,notify,oauthOptions:{[oauth.customFetch]:mockedFetch}});
-  const start=await flow.fetch(new Request('https://otpanda-api.abrahammurciano.workers.dev/auth/google/start?'+new URLSearchParams({challenge:await oauth.calculatePKCECodeChallenge('v'.repeat(43)),state:'s'.repeat(43),redirect_uri:'https://otpanda.github.io/app/',remember:remember?'yes':'no'})));
+  const start=await flow.fetch(new Request('https://otpanda-api.abrahammurciano.workers.dev/auth/google/start?'+new URLSearchParams({challenge:await oauth.calculatePKCECodeChallenge('v'.repeat(43)),state:'s'.repeat(43),redirect_uri:'https://otpanda.github.io/app/',remember:remember?'yes':'no',...(platform!==undefined?{platform}:{})})));
   const target=new URL(start.headers.get('location'));nonce=target.searchParams.get('nonce');const cookie=start.headers.get('set-cookie').split(';')[0];
   const callback=(binding=cookie,state=target.searchParams.get('state'))=>new Request('https://otpanda-api.abrahammurciano.workers.dev/auth/callback?'+new URLSearchParams({code:'synthetic-code',state}),{headers:{cookie:binding}});
   return{db,flow,target,cookie,callback,tokenCalls:()=>tokenCalls,now:()=>clockNow,setNow:v=>clockNow=v};
@@ -85,4 +85,20 @@ test('requester wait socket through the real Google runtime: ticket by pending t
  assert.equal((await up()).status,204);assert.equal(joins.length,1);assert.deepEqual(joins[0],{ownerId:'protection-wait:'+pending.pendingId,deviceId:'r-'+pending.pendingId,closeAt:joins[0].closeAt});assert.ok(joins[0].closeAt>x.now());
  assert.equal((await up()).status,401,'one use');
  const bare=await setup();const none=await bare.flow.fetch(new Request(api+'/auth/google/protection/wait-ticket',{method:'POST',headers:{Origin:app,'Content-Type':'application/json','X-OTPanda-Pending':'x'},body:'{}'}),{clientAddress:'192.0.2.3'});assert.equal(none.status,404,'no hub: route absent');
+});
+test('Google sign-in records the platform report on the web session; none without a report',async()=>{
+ const x=await setup({platform:JSON.stringify({browser:'chrome',os:'windows',name:null})}),r=await x.flow.fetch(x.callback());assert.equal(r.status,303);
+ const info=x.db.sqlite.prepare('SELECT browser,os,name FROM device_session_info').get();assert.equal(info.browser,'chrome');assert.equal(info.os,'windows');assert.equal(info.name,null);
+ const y=await setup();await y.flow.fetch(y.callback());assert.equal(y.db.sqlite.prepare('SELECT count(*) n FROM device_sessions').get().n,1);assert.equal(y.db.sqlite.prepare('SELECT count(*) n FROM device_session_info').get().n,0);
+});
+test('the platform report survives the new-device approval detour',async()=>{
+ const x=await setup({platform:JSON.stringify({browser:'edge',os:'linux',name:null})}),now=x.now(),account=await new GoogleAccountService(x.db,{clock:x.now}).resolve({issuer:'https://accounts.google.com',subject:'person-1',email:'a@gmail.com',authoritative:true}),sessions=new DeviceSessionService(x.db,{clock:x.now});
+ const old=await sessions.issue({proof:{authMethod:'google',issuer:'https://accounts.google.com',subject:'person-1',ownerId:account.ownerId,generation:0,purpose:'authenticate',verifiedAt:now},clientKind:'web',browserBindingDigest:'1'.repeat(64)});assert.ok(old);
+ x.db.sqlite.prepare('INSERT INTO new_device_verification VALUES(?,?,0)').run(account.ownerId,now);x.setNow(now+1000);
+ const response=await x.flow.fetch(x.callback()),pending=JSON.parse(new URLSearchParams(new URL(response.headers.get('Location')).hash.slice(1)).get('protection'));assert.ok(pending.token);
+ const service=new ExtraVerification(x.db,{clock:x.now,localVerification:async()=>true});assert.equal(await service.approveWithClient({ownerId:account.ownerId,deviceId:old.deviceId,generation:0,pendingId:pending.pendingId}),true);
+ x.setNow(now+181000);const start=await x.flow.fetch(new Request('https://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/complete'),{clientAddress:'192.0.2.1'}),csrfCookie=start.headers.getSetCookie()[0].split(';')[0],bindingCookie=response.headers.getSetCookie().find(c=>c.startsWith('__Host-otpanda_google_pending=')).split(';')[0];
+ const finish=await x.flow.fetch(new Request('https://otpanda-api.abrahammurciano.workers.dev/auth/google/protection/complete',{method:'POST',headers:{Origin:'https://otpanda-api.abrahammurciano.workers.dev','Content-Type':'application/x-www-form-urlencoded',Cookie:csrfCookie+'; '+bindingCookie},body:new URLSearchParams({token:pending.token,csrf:csrfCookie.split('=')[1]})}),{clientAddress:'192.0.2.1'});
+ assert.ok(new URLSearchParams(new URL(finish.headers.get('Location')).hash.slice(1)).get('code'));
+ const info=x.db.sqlite.prepare('SELECT browser,os,name FROM device_session_info').get();assert.equal(info.browser,'edge');assert.equal(info.os,'linux');assert.equal(info.name,null);
 });
