@@ -7,7 +7,7 @@ import { createGoogleBrowserFlow } from '../src/google-browser-flow.js';
 import { CodeCipher } from '../src/code-cipher.js';
 import { base64urlEncode } from '../src/tokens.js';
 const encoder = new TextEncoder();
-async function setup({ wrongNonce = false, wrongAudience = false, tamperSignature = false, wrongIssuer = false, expiredToken = false, missingIdToken = false } = {}) {
+async function setup({ wrongNonce = false, wrongAudience = false, tamperSignature = false, wrongIssuer = false, expiredToken = false, missingIdToken = false, platform } = {}) {
   const db = database();
   const sessions = new SessionService(db, { origin: 'https://app.test' });
   const encryptionKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
@@ -32,8 +32,8 @@ async function setup({ wrongNonce = false, wrongAudience = false, tamperSignatur
   };
   let completed;
   const flow=createGoogleBrowserFlow({db,cipher,server,client:{client_id:'client',id_token_signed_response_alg:'RS256'},clientAuthentication:oauth.None(),oauthOptions:{[oauth.customFetch]:mockedFetch},complete:async value=>{completed=value;return new Response(null,{status:303,headers:{Location:'https://otpanda.github.io/app/'}});}});
-  const start=await flow.start(new Request('https://otpanda-api.abrahammurciano.workers.dev/auth/google/start?'+new URLSearchParams({challenge:'c'.repeat(43),state:'s'.repeat(43),redirect_uri:'https://otpanda.github.io/app/',remember:'yes'})));
-  const target=new URL(start.headers.get('location'));nonce=target.searchParams.get('nonce');const cookie=start.headers.get('set-cookie').split(';')[0];
+  const start=await flow.start(new Request('https://otpanda-api.abrahammurciano.workers.dev/auth/google/start?'+new URLSearchParams({challenge:'c'.repeat(43),state:'s'.repeat(43),redirect_uri:'https://otpanda.github.io/app/',remember:'yes',...(platform!==undefined?{platform}:{})})));
+  const target=new URL(start.headers.get('location'));nonce=target.searchParams.get('nonce');const cookie=start.headers.get('set-cookie')?.split(';')[0];
   const callback=(binding=cookie,state=target.searchParams.get('state'))=>new Request('https://otpanda-api.abrahammurciano.workers.dev/auth/callback?'+new URLSearchParams({code:'synthetic-code',state}),{headers:{cookie:binding}});
   return{db,flow,target,cookie,callback,tokenCalls:()=>tokenCalls,completed:()=>completed};
 }
@@ -50,3 +50,5 @@ test('Google callback rejects duplicate state, foreign origin, wrong binding and
 test('Google callback transaction is one-time: a replay never reaches the provider again',async()=>{
  const x=await setup();assert.ok(x.completed()===undefined);await x.flow.callback(x.callback());const calls=x.tokenCalls();assert.equal(calls,1);
  const r=await x.flow.callback(x.callback());assert.equal(r.status,303);assert.equal(x.tokenCalls(),1);});
+test('Google carries the optional platform report to completion',async()=>{const x=await setup({platform:JSON.stringify({browser:'firefox',os:'windows',name:null})});const r=await x.flow.callback(x.callback());assert.equal(r.status,303);assert.deepEqual(x.completed().platform,{browser:'firefox',os:'windows',name:null});});
+test('Google start refuses a malformed platform report before any transaction',async()=>{for(const p of ['{bad','{"browser":"netscape","os":"mac","name":null}','{"browser":"chrome","os":"mac","name":"work"}','x'.repeat(300)]){const x=await setup({platform:p});assert.equal(x.db.sqlite.prepare('SELECT count(*) n FROM oauth_transactions').get().n,0,p.slice(0,20));assert.equal(x.tokenCalls(),0);}});
