@@ -36,7 +36,8 @@ test('begin then complete issues an android device via the OS passkey; the sessi
  assert.equal(b.options.rpId,'otpanda.github.io');assert.equal(b.options.userVerification,'required');assert.equal(b.options.allowCredentials,undefined);
  const r=await f.post('/auth/native/passkey/complete',{renewal_key:key,token:b.token,response:f.assertion(b.options.challenge)});
  assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');const d=await r.json();
- assert.deepEqual(Object.keys(d).sort(),['access','access_expires_at','device_id']);
+ assert.deepEqual(Object.keys(d).sort(),['access','access_expires_at','device_id','recognition']);assert.match(d.recognition,/^otpda_/,'passkey issuance mints account-level recognition');
+ const rr=await f.db.prepare('SELECT provider_identity_id FROM recognized_browsers').first();assert.equal(rr.provider_identity_id,null);
  const s=await f.db.prepare('SELECT client_kind,credential_id,provider_identity_id FROM device_sessions WHERE device_id=?1').bind(d.device_id).first();
  assert.equal(s.client_kind,'android');assert.equal(s.credential_id,f.a.credential.id);assert.equal(s.provider_identity_id,null);
  assert.equal((await f.db.prepare('SELECT public_key FROM native_keys WHERE device_id=?1').bind(d.device_id).first()).public_key,key);
@@ -144,7 +145,7 @@ const userOf=(f,d)=>({ownerId:f.account.ownerId,deviceId:d.device_id,generation:
 test('passkey sign-in with a device key: one grant per session, key bound into the challenge, enrolls without a second passkey, key tied to the session',async()=>{
  const f=await fixture(),key=await newKey(),k=await deviceKey(),svc=await seedSync(f);
  const r=await signInEnrolling(f,key,k);assert.equal(r.status,200);const d=await r.json();
- assert.deepEqual(Object.keys(d).sort(),['access','access_expires_at','device_id','seed_enroll_grant','seed_enroll_grant_expires_at']);
+ assert.deepEqual(Object.keys(d).sort(),['access','access_expires_at','device_id','recognition','seed_enroll_grant','seed_enroll_grant_expires_at']);
  assert.equal(d.seed_enroll_grant_expires_at-NOW,120000);
  const user=userOf(f,d),args={user,installId:k.installId,keyId:k.keyId,publicJwk:k.jwk};
  assert.equal(await svc.enrollBeginWithGrant({...args,grant:'otpda_'+'A'.repeat(48)}),undefined,'unknown grant');

@@ -116,8 +116,8 @@ export class NativeGoogle{
   // Same recognition model as web: a presented token counts only for this owner, generation and Google link; remember mints one unless a valid one exists.
   let recog;const parsed=recognition===undefined?undefined:parseAccessToken(recognition);
   if(parsed)recog={id:parsed.tokenId,digest:digestToHex(await digestSecret(parsed.secret))};
-  const valid=recog?await this.db.prepare('SELECT 1 x FROM recognized_browsers r JOIN provider_identities g ON g.identity_id=r.provider_identity_id WHERE r.recognition_id=?1 AND r.secret_digest=?2 AND r.owner_id=?3 AND r.generation=?4 AND r.revoked_at IS NULL AND g.revoked_at IS NULL AND g.issuer=?5 AND g.subject=?6').bind(recog.id,recog.digest,account.ownerId,account.generation,identity.issuer,identity.subject).first():null;
-  let fresh;if(remember===true&&!valid){const t=generateAccessToken();fresh={id:t.tokenId,digest:digestToHex(await digestSecret(t.secret)),token:t.token};}
+  const valid=recog?await this.db.prepare('SELECT 1 x FROM recognized_browsers r LEFT JOIN provider_identities g ON g.identity_id=r.provider_identity_id WHERE r.recognition_id=?1 AND r.secret_digest=?2 AND r.owner_id=?3 AND r.generation=?4 AND r.revoked_at IS NULL AND (r.provider_identity_id IS NULL OR (g.revoked_at IS NULL AND g.issuer=?5 AND g.subject=?6))').bind(recog.id,recog.digest,account.ownerId,account.generation,identity.issuer,identity.subject).first():null;
+  let fresh;if(remember!==false&&!valid){const t=generateAccessToken();fresh={id:t.tokenId,digest:digestToHex(await digestSecret(t.secret)),token:t.token};}
   const device=await this.native.issueProvider({ownerId:account.ownerId,generation:account.generation,issuer:identity.issuer,subject:identity.subject,renewalKey,recognition:valid?recog:undefined,newRecognition:fresh,strong,pending,platform,enroll});
   if(!device)return {status:'browser_required'};
   if(fresh&&device.recorded)device.recognition=fresh.token;

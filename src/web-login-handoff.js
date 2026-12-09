@@ -29,9 +29,9 @@ export class WebLoginHandoffService {
   if(!row)return undefined;
   return this.verify({token,response,binding:row.cookie_digest,challenge:row.challenge,state:row.state,redirectUri:REDIRECT,platform:row.platform});
  }
- async completeBrowser({handoff,cookieBinding,priorRefresh}={}){
+ async completeBrowser({handoff,cookieBinding,priorRefresh,recognition}={}){
   if(typeof cookieBinding!=='string'||cookieBinding.length<32||cookieBinding.length>512)return undefined;
-  return this.complete({handoff,binding:await hashText(cookieBinding),priorRefresh});
+  return this.complete({handoff,binding:await hashText(cookieBinding),priorRefresh,recognition});
  }
  async begin(c){if(!context(c))return undefined;return this.passkeys.begin({purpose:'authenticate',binding:await bound(c)});}
  async verify({token,response,...c}={}){
@@ -42,7 +42,7 @@ export class WebLoginHandoffService {
   const result=await this.db.prepare('INSERT INTO web_login_handoffs (handoff_id,secret_digest,binding_digest,owner_id,credential_id,generation,verified_at,challenge,state,created_at,expires_at,platform) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12 WHERE EXISTS (SELECT 1 FROM passkey_credentials p JOIN account_security s ON s.owner_id=p.owner_id WHERE p.credential_id=?5 AND p.owner_id=?4 AND p.revoked_at IS NULL AND s.generation=?6)').bind(secret.tokenId,digest,binding,proof.ownerId,proof.credentialId,proof.generation,proof.verifiedAt,c.challenge,c.state,now,Math.min(now+TTL,proof.verifiedAt+120000),c.platform??null).run();
   return result.meta.changes===1?{handoff:secret.token,expiresAt:Math.min(now+TTL,proof.verifiedAt+120000)}:undefined;
  }
- async complete({handoff,binding,priorRefresh}={}){
+ async complete({handoff,binding,priorRefresh,recognition}={}){
   const parsed=parseAccessToken(handoff);if(!parsed||typeof binding!=='string'||binding.length<32||binding.length>512)return undefined;
   const now=this.now(),row=await this.db.prepare('DELETE FROM web_login_handoffs WHERE handoff_id=?1 AND secret_digest=?2 AND binding_digest=?3 AND created_at<=?4 AND expires_at>?4 RETURNING owner_id,credential_id,generation,verified_at,challenge,state,expires_at,binding_digest,platform').bind(parsed.tokenId,digestToHex(await digestSecret(parsed.secret)),await hashText(binding),now).first();
   if(!row||this.now()>=row.expires_at)return undefined;
@@ -50,9 +50,16 @@ export class WebLoginHandoffService {
   // A stored report was normalized at the start; re-validate so bad stored data can never break a sign-in.
   let platform=UNKNOWN_PLATFORM;
   if(row.platform){try{platform=parsePlatform(JSON.parse(row.platform),{kind:'web'})??UNKNOWN_PLATFORM;}catch{}}
-  const device=await this.sessions.issueBrowserLogin({proof,browserBindingDigest:row.binding_digest,priorRefresh,challenge:row.challenge,redirectUri:REDIRECT,deadline:row.expires_at,platform});
+  // Account-level recognition: a passkey sign-in is itself a fresh strong
+  // authentication, so every issuance remembers the browser unless it already
+  // presents a valid account-level token.
+  const parsedRec=typeof recognition==='string'?parseAccessToken(recognition):undefined;
+  const recog=parsedRec?{id:parsedRec.tokenId,digest:digestToHex(await digestSecret(parsedRec.secret))}:undefined;
+  const valid=recog?await this.db.prepare('SELECT 1 x FROM recognized_browsers r WHERE r.recognition_id=?1 AND r.secret_digest=?2 AND r.owner_id=?3 AND r.generation=?4 AND r.revoked_at IS NULL AND r.provider_identity_id IS NULL').bind(recog.id,recog.digest,row.owner_id,row.generation).first():null;
+  const fresh=valid?undefined:generateAccessToken(),newRecognition=fresh?{id:fresh.tokenId,digest:digestToHex(await digestSecret(fresh.secret)),token:fresh.token}:undefined;
+  const device=await this.sessions.issueBrowserLogin({proof,browserBindingDigest:row.binding_digest,priorRefresh,challenge:row.challenge,redirectUri:REDIRECT,deadline:row.expires_at,protection:newRecognition?{newRecognition}:undefined,platform});
   if(!device)return undefined;
-  return {refresh:device.refresh,refreshExpiresAt:device.refreshExpiresAt,code:device.code,state:row.state,redirectUri:REDIRECT};
+  return {refresh:device.refresh,refreshExpiresAt:device.refreshExpiresAt,code:device.code,state:row.state,redirectUri:REDIRECT,...(device.recognition?{recognition:device.recognition}:{})};
  }
  async cleanup({limit=100}={}){if(!Number.isSafeInteger(limit)||limit<1||limit>500)throw new TypeError('Bounded cleanup required');const now=this.now(),results=await this.db.batch([this.db.prepare('DELETE FROM web_login_handoffs WHERE handoff_id IN (SELECT handoff_id FROM web_login_handoffs WHERE expires_at<=?1 ORDER BY expires_at LIMIT ?2)').bind(now,limit),this.db.prepare('DELETE FROM web_login_starts WHERE ceremony_id IN (SELECT ceremony_id FROM web_login_starts WHERE expires_at<=?1 ORDER BY expires_at LIMIT ?2)').bind(now,limit)]);return results[0].meta.changes;}
 }
