@@ -98,15 +98,16 @@ test('snapshot: atomic revision with data, removal by absence, unsupported entri
  const f=await fixture();try{
   const {keyId}=await f.enroll();await f.addEntry('a');await f.addEntry('b');await f.addEntry('c');f.sq.exec("UPDATE totp_seeds SET seed_bytes=9 WHERE entry_id='b'");f.sq.exec("UPDATE totp_seeds SET algorithm='MD5' WHERE entry_id='c'");await f.addEntry('d');f.sq.exec("UPDATE totp_seeds SET algorithm=NULL WHERE entry_id='d'");
   const s=await f.snapshot(keyId,5);
-  assert.equal(s.epoch,5);assert.equal(s.ownerId,'owner');assert.equal(s.deviceId,'dev');assert.equal(s.complete,true);assert.equal(s.revision,4);assert.equal(s.maxBatch,MAX_BATCH);
-  assert.deepEqual(s.entries,[{entryId:'a',seedVersion:1,algorithm:'SHA-1',digits:6,period:30}]);
-  assert.deepEqual(s.unsupported.map(u=>u.entryId+':'+u.reason).sort(),['b:unsupported','c:unsupported','d:metadata_pending']);
+  assert.equal(s.epoch,5);assert.equal(s.ownerId,'owner');assert.equal(s.deviceId,'dev');assert.equal(s.complete,true);assert.equal(s.revision,5);assert.equal(s.maxBatch,MAX_BATCH);
+  // d's pending metadata is healed by the pull itself (otpanda/app#501); only genuinely unsupported rows stay unsupported.
+  assert.deepEqual(s.entries,[{entryId:'a',seedVersion:1,algorithm:'SHA-1',digits:6,period:30},{entryId:'d',seedVersion:4,algorithm:'SHA-1',digits:6,period:30}]);
+  assert.deepEqual(s.unsupported.map(u=>u.entryId+':'+u.reason).sort(),['b:unsupported','c:unsupported']);
   assert.ok(/^[a-f0-9]{64}$/.test(s.challengeDigest));assert.equal(JSON.stringify(s).includes(base64urlEncode(Uint8Array.from({length:20},(_,i)=>i+1))),false);
   const c=await f.svc.snapshotBegin({user:f.user,keyId,epoch:1}),sig=await f.sign('seed-sync-snapshot',c.challenge);
   assert.ok(await f.svc.snapshotFinish({user:f.user,token:c.token,signature:sig}));assert.equal(await f.svc.snapshotFinish({user:f.user,token:c.token,signature:sig}),undefined,'replay');
   const d=await f.svc.snapshotBegin({user:f.user,keyId,epoch:1}),batchLike=await f.sign('seed-sync-snapshot',{...d.challenge,epoch:2});
   assert.equal(await f.svc.snapshotFinish({user:f.user,token:d.token,signature:batchLike}),undefined,'epoch is signature-bound');
-  await f.seeds.removeSeed('owner','a');f.sq.exec(`UPDATE seed_sync_tombstones SET created_at=${NOW}`);const t=await f.snapshot(keyId,1);assert.equal(t.entries.length,0);assert.deepEqual(t.tombstones.map(x=>x.entryId),['a']);assert.ok(t.revision>s.revision);
+  await f.seeds.removeSeed('owner','a');f.sq.exec(`UPDATE seed_sync_tombstones SET created_at=${NOW}`);const t=await f.snapshot(keyId,1);assert.equal(t.entries.length,1);assert.deepEqual(t.tombstones.map(x=>x.entryId),['a']);assert.ok(t.revision>s.revision);
  }finally{f.close();}});
 test('batch: sealed round trip with native-built AAD; stale and removed are reported without sealing; no plaintext on the wire',async()=>{
  const f=await fixture();try{
@@ -212,12 +213,16 @@ test('seed_version is strictly monotonic across delete and re-create of the same
   await f.addEntry('b');f.sq.exec("UPDATE totp_seeds SET seed_version=1 WHERE entry_id='b'");await f.seeds.putSeed('owner','b',{secret:new Uint8Array(20).fill(8),algorithm:'SHA-1',digits:6,period:30},NOW+3);
   assert.ok((await f.snapshot(keyId,1)).entries.find(e=>e.entryId==='b').seedVersion>1);
  }finally{f.close();}});
-test('backfill moves the owner revision so a client sees the entry become representable; pending count reaches zero',async()=>{
+test('a pull heals a metadata-pending row inline; neither snapshot nor batch ever reports it unsupported',async()=>{
  const f=await fixture();try{
   const {keyId}=await f.enroll();await f.addEntry('a');f.sq.exec('UPDATE totp_seeds SET algorithm=NULL,digits=NULL,period=NULL,seed_bytes=NULL');
-  const before=await f.snapshot(keyId,1);assert.equal(before.entries.length,0);assert.equal(before.unsupported[0].reason,'metadata_pending');assert.equal(await f.svc.metadataPending(),1);
-  assert.equal(await f.svc.backfillMetadata(),1);assert.equal(await f.svc.metadataPending(),0);
-  const after=await f.snapshot(keyId,1);assert.equal(after.entries.length,1);assert.ok(after.revision>before.revision);
+  assert.equal(await f.svc.metadataPending(),1);
+  // The snapshot heals inline (otpanda/app#501): the row ships in the same answer, with the revision the backfill's update bumped.
+  const s=await f.snapshot(keyId,1);assert.equal(await f.svc.metadataPending(),0);assert.equal(s.unsupported.length,0);assert.equal(s.entries.length,1);assert.equal(s.entries[0].entryId,'a');assert.ok(s.revision>0);
+  // A batch heals inline too: a client that goes straight to batch gets the seed sealed, not 'unsupported'.
+  await f.addEntry('b');f.sq.exec("UPDATE totp_seeds SET algorithm=NULL,digits=NULL,period=NULL,seed_bytes=NULL WHERE entry_id='b'");
+  const v=f.sq.prepare("SELECT seed_version FROM totp_seeds WHERE entry_id='b'").get().seed_version;
+  const {r}=await f.batch(keyId,[{entryId:'b',seedVersion:v}]);assert.equal(await f.svc.metadataPending(),0);assert.equal(r.results[0].status,'sealed');
  }finally{f.close();}});
 test('own-install revoke is key-signed with a derived reason; there is no session-only revoke; list shows last use; definitive code afterwards',async()=>{
  const f=await fixture();try{
