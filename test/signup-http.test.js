@@ -179,3 +179,23 @@ test('start page carries both first-party forms, same-browser guidance and secur
 test('verify storage exceptions are generic and retain exact CORS',async()=>{const x=await setup();const http=createSignupHttp({db:x.db,signupEmail:{},handoff:{verifyBrowser:async()=>{throw Error('private');}},clock:()=>NOW});const r=await http.fetch(new Request(API+'/auth/signup/verify',{method:'POST',headers:{Origin:APP,'Content-Type':'application/json'},body:JSON.stringify({token:'x',response:{}})}),metadata);assert.equal(r.status,503);assert.equal(r.headers.get('Access-Control-Allow-Origin'),APP);assert.ok(!(await r.text()).includes('private'));x.db.sqlite.close();});
 test('defer registration exceptions return recovery HTML not bare500',async()=>{const x=await setup({defer:()=>{throw Error('private');}}),s=await openStart(x),r=await requestEmail(x,s);assert.equal(r.status,503);assert.match(r.headers.get('content-type'),/text\/html/);assert.ok(!(await r.text()).includes('private'));x.db.sqlite.close();});
 test('normal browser form UTF8 charset is accepted, other content types reject',async()=>{const x=await setup(),s=await openStart(x),body=new URLSearchParams({csrf:s.csrf.split('=')[1],email:'a@example.com'}).toString();const r=await x.http.fetch(new Request(API+'/auth/signup/email',{method:'POST',headers:{Origin:API,Cookie:s.header,'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},body}),metadata);assert.equal(r.status,202);x.db.sqlite.close();});
+test('signup page journey carries the optional platform report into the session info row',async()=>{
+ const x=await setup(),platform=JSON.stringify({browser:'safari',os:'ios',name:null});
+ const q=new URLSearchParams({challenge:x.challenge,state:x.state,redirect_uri:REDIRECT,platform});
+ const r=await x.http.fetch(new Request(API+'/auth/signup/start?'+q),metadata);assert.equal(r.status,200);
+ const page=await r.text();assert.ok(page.includes('name="platform"'),'begin form carries the report');
+ const set=r.headers.getSetCookie(),csrf=set.find(c=>c.startsWith('__Host-otpanda_signup_csrf=')).split(';')[0],bind=set.find(c=>c.startsWith('__Host-otpanda_login=')).split(';')[0],s={csrf,bind,header:bind+'; '+csrf};
+ const req=await requestEmail(x,s,{email:'a@example.com'});assert.equal(req.status,202);await x.run();
+ const b=await x.http.fetch(new Request(API+'/auth/signup/begin',post(0,{origin:API,cookies:s.header,body:new URLSearchParams({challenge:x.challenge,csrf:s.csrf.split('=')[1],email:'a@example.com',email_token:x.sent.at(-1).token,platform,redirect_uri:REDIRECT,state:x.state})})),metadata);
+ const {ceremony}=ceremonyOf(b),v=await verify(x,ceremony);assert.equal(v.status,200);
+ const h=await v.json(),c=await complete(x,h.handoff,s.bind);assert.equal(c.status,303);
+ const info=x.db.sqlite.prepare('SELECT browser,os,name FROM device_session_info').get();assert.equal(info.browser,'safari');assert.equal(info.os,'ios');assert.equal(info.name,null);x.db.sqlite.close();
+});
+test('signup start and begin refuse a malformed platform report',async()=>{
+ const x=await setup(),bad='{"browser":"netscape","os":"mac","name":null}';
+ assert.equal((await x.http.fetch(new Request(API+'/auth/signup/start?'+new URLSearchParams({challenge:x.challenge,state:x.state,redirect_uri:REDIRECT,platform:bad})),metadata)).status,400);
+ const s=await openStart(x);const req=await requestEmail(x,s,{email:'a@example.com'});assert.equal(req.status,202);await x.run();
+ const b=await x.http.fetch(new Request(API+'/auth/signup/begin',post(0,{origin:API,cookies:s.header,body:new URLSearchParams({challenge:x.challenge,csrf:s.csrf.split('=')[1],email:'a@example.com',email_token:x.sent.at(-1).token,platform:bad,redirect_uri:REDIRECT,state:x.state})})),metadata);
+ assert.equal(b.status,400);assert.equal(x.db.sqlite.prepare('SELECT count(*) n FROM web_signup_starts').get().n,0);
+ assert.equal(x.db.sqlite.prepare('SELECT attempts FROM signup_mail_bindings').get().attempts,0,'malformed report refuses before the proof is spent');x.db.sqlite.close();
+});

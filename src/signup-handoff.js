@@ -4,13 +4,16 @@ import {claimHumanCode} from './human-email-code.js';
 import{AccountIdentityService,canonicalAccountEmail,mailboxKey}from'./account-identity.js';
 import{hashText}from'./sessions.js';
 import{generateAccessToken,parseAccessToken,digestSecret,digestToHex}from'./tokens.js';
+import{UNKNOWN_PLATFORM,parsePlatform}from'./platform-report.js';
 const REDIRECT='https://otpanda.github.io/app/',OPAQUE=/^[A-Za-z0-9_-]{43}$/;
 async function binding(c){return hashText(JSON.stringify(['web-signup-v1',c.cookieDigest,c.challenge,c.state,REDIRECT]));}
 export class SignupHandoffService {
  constructor(db,{signup,login,clock=Date.now}={}){if(!db?.prepare||!signup||!login||typeof clock!=='function')throw new TypeError('Signup handoff dependencies required');Object.assign(this,{db,signup,login,clock});this.identity=new AccountIdentityService(db,{clock});}
  now(){const n=this.clock();if(!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(n+120000))throw new TypeError('Valid instant required');return n;}
- async beginBrowser({email,emailToken,cookieBinding,challenge,state,redirectUri,resolveExisting=false}={}){
+ async beginBrowser({email,emailToken,cookieBinding,challenge,state,redirectUri,resolveExisting=false,platform}={}){
   if(typeof cookieBinding!=='string'||cookieBinding.length<32||cookieBinding.length>512||!OPAQUE.test(challenge)||!OPAQUE.test(state)||redirectUri!==REDIRECT)return undefined;
+  // The report is normalized before it is stored, so a malformed one can never reach the session batch (it becomes unknown).
+  const report=platform===undefined?UNKNOWN_PLATFORM:parsePlatform(platform,{kind:'web'})??UNKNOWN_PLATFORM;
   const now=this.now(),cookieDigest=await hashText(cookieBinding),c={cookieDigest,challenge,state};
   email=canonicalAccountEmail(email);const human=await claimHumanCode(this.db,{purpose:'signup',binding:JSON.stringify([cookieBinding,email]),code:emailToken,now});const ep=human?{tokenId:human.proof_id}:parseAccessToken(emailToken);if(!ep)return undefined;
   const existing=await this.db.prepare('SELECT owner_id FROM account_mailbox_keys WHERE mailbox_key=?1').bind(mailboxKey(email)).first();if(existing&&!resolveExisting)return undefined;
@@ -25,12 +28,12 @@ export class SignupHandoffService {
   const internal=await this.identity.issueEmailChallenge({purpose:'signup-email',email,ttlMs:Math.min(120000,receipt.expires_at-now)});
   const pending=await this.signup.begin({email,emailToken:internal.token,binding:await binding(c)});if(!pending)return undefined;
   const p=parseAccessToken(pending.token);if(!p||!Number.isSafeInteger(pending.expiresAt)||pending.expiresAt<=this.now()||pending.expiresAt>this.now()+120000)return undefined;
-  await this.db.prepare('INSERT INTO web_signup_starts (signup_id,secret_digest,cookie_digest,challenge,state,created_at,expires_at) VALUES (?1,?2,?3,?4,?5,?6,?7)').bind(p.tokenId,digestToHex(await digestSecret(p.secret)),cookieDigest,challenge,state,now,pending.expiresAt).run();
+  await this.db.prepare('INSERT INTO web_signup_starts (signup_id,secret_digest,cookie_digest,challenge,state,created_at,expires_at,platform) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)').bind(p.tokenId,digestToHex(await digestSecret(p.secret)),cookieDigest,challenge,state,now,pending.expiresAt,JSON.stringify(report)).run();
   return pending;
  }
  async verifyBrowser({token,response}={}){
   const p=parseAccessToken(token);if(!p)return undefined;const now=this.now();
-  const c=await this.db.prepare('DELETE FROM web_signup_starts WHERE signup_id=?1 AND secret_digest=?2 AND created_at<=?3 AND expires_at>?3 RETURNING cookie_digest,challenge,state,expires_at').bind(p.tokenId,digestToHex(await digestSecret(p.secret)),now).first();if(!c)return undefined;
+  const c=await this.db.prepare('DELETE FROM web_signup_starts WHERE signup_id=?1 AND secret_digest=?2 AND created_at<=?3 AND expires_at>?3 RETURNING cookie_digest,challenge,state,expires_at,platform').bind(p.tokenId,digestToHex(await digestSecret(p.secret)),now).first();if(!c)return undefined;
   const proof=await this.signup.finish({token,response,binding:await binding({cookieDigest:c.cookie_digest,challenge:c.challenge,state:c.state})});if(!proof)return undefined;
   // Account now exists: retire all browser receipts for this mailbox. A lost
   // completion is recovered by ordinary passkey login, not another signup.
@@ -39,7 +42,7 @@ export class SignupHandoffService {
   const handoff=generateAccessToken(),expiresAt=verifiedAt+60000;
   // Same table/protocol as existing login completion. Generation and credential
   // are checked again by the final insert and by DeviceSessionService.issue().
-  const r=await this.db.prepare('INSERT INTO web_login_handoffs (handoff_id,secret_digest,binding_digest,owner_id,credential_id,generation,verified_at,challenge,state,created_at,expires_at) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?7,?10 WHERE EXISTS (SELECT 1 FROM passkey_credentials p JOIN account_security s ON s.owner_id=p.owner_id WHERE p.credential_id=?5 AND p.owner_id=?4 AND p.revoked_at IS NULL AND s.generation=?6)').bind(handoff.tokenId,digestToHex(await digestSecret(handoff.secret)),await hashText(c.cookie_digest),proof.ownerId,proof.credentialId,proof.generation,verifiedAt,c.challenge,c.state,expiresAt).run();
+  const r=await this.db.prepare('INSERT INTO web_login_handoffs (handoff_id,secret_digest,binding_digest,owner_id,credential_id,generation,verified_at,challenge,state,created_at,expires_at,platform) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?7,?10,?11 WHERE EXISTS (SELECT 1 FROM passkey_credentials p JOIN account_security s ON s.owner_id=p.owner_id WHERE p.credential_id=?5 AND p.owner_id=?4 AND p.revoked_at IS NULL AND s.generation=?6)').bind(handoff.tokenId,digestToHex(await digestSecret(handoff.secret)),await hashText(c.cookie_digest),proof.ownerId,proof.credentialId,proof.generation,verifiedAt,c.challenge,c.state,expiresAt,c.platform??null).run();
   return r.meta.changes===1?{handoff:handoff.token,expiresAt}:undefined;
  }
  // Native Android: same ceremony and mailbox receipt, bound to this install's key binding instead of a cookie. Returns the signup proof; the caller issues the android session.
