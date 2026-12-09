@@ -83,3 +83,22 @@ test('expiry before final clock sample denies, execution overrun after sample is
   x.db.sqlite.close();
  }
 });
+test('platform report rides the ceremony into the session info row; an absent report stores none',async()=>{
+ const x=await setup(),cookieBinding='c'.repeat(43),c=await x.login.beginBrowser({...x.context,cookieBinding,platform:{browser:'firefox',os:'linux',name:null}});assert.ok(c);
+ const h=await x.login.verifyBrowser({token:c.token,response:x.assertion(c)});assert.ok(h);
+ assert.ok(await x.login.completeBrowser({handoff:h.handoff,cookieBinding}));
+ const info=x.db.sqlite.prepare('SELECT browser,os,name FROM device_session_info').get();assert.equal(info.browser,'firefox');assert.equal(info.os,'linux');assert.equal(info.name,null);x.db.sqlite.close();
+ const y=await setup(),cb='e'.repeat(43),c2=await y.login.beginBrowser({...y.context,cookieBinding:cb});
+ const h2=await y.login.verifyBrowser({token:c2.token,response:y.assertion(c2)});
+ assert.ok(await y.login.completeBrowser({handoff:h2.handoff,cookieBinding:cb}));
+ assert.equal(y.db.sqlite.prepare('SELECT count(*) n FROM device_sessions').get().n,1);
+ assert.equal(y.db.sqlite.prepare('SELECT count(*) n FROM device_session_info').get().n,0);y.db.sqlite.close();
+});
+test('a malformed report becomes unknown and can never break the sign-in',async()=>{
+ for(const platform of [{browser:'netscape',os:'mac',name:null},{browser:'chrome',os:'android',name:'pixel'},{browser:null,os:null,name:'phone'},'garbage',42]){
+  const x=await setup(),cookieBinding='c'.repeat(43),c=await x.login.beginBrowser({...x.context,cookieBinding,platform});assert.ok(c);
+  const h=await x.login.verifyBrowser({token:c.token,response:x.assertion(c)});assert.ok(h);
+  assert.ok(await x.login.completeBrowser({handoff:h.handoff,cookieBinding}));
+  assert.equal(x.db.sqlite.prepare('SELECT count(*) n FROM device_session_info').get().n,0);x.db.sqlite.close();
+ }
+});
