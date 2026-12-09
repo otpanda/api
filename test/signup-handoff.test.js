@@ -16,3 +16,13 @@ test('stored browser context contains no raw token or cookie',async()=>{const s=
 test('late successful registration retains a full minute for completion',async()=>{const s=await setup(),c=await s.begin();s.setNow(NOW+119000);const h=await verify(s,c);assert.equal(h.expiresAt,NOW+179000);s.setNow(NOW+150000);assert.ok(await s.service.completeBrowser({handoff:h.handoff,cookieBinding:COOKIE}));s.db.sqlite.close();});
 
 test('wrong opaque receipt secret and different-cookie human code cannot spend valid receipt attempts',async()=>{const s=await setup();let mail;await new SignupEmailService(s.db,{clock:()=>NOW,deliver:async p=>mail=p}).request({email:'a@example.com',clientAddress:'trusted',cookieBinding:COOKIE});const args={email:'a@example.com',cookieBinding:COOKIE,challenge:await pkceChallenge(VERIFIER),state:STATE,redirectUri:REDIRECT};const {parseAccessToken,base64urlDecode,base64urlEncode}=await import('../src/tokens.js');const bytes=base64urlDecode(mail.token.slice(6),41);bytes[40]^=1;const wrong='otpda_'+base64urlEncode(bytes);assert.equal(parseAccessToken(wrong).tokenId,parseAccessToken(mail.token).tokenId);assert.equal(await s.service.beginBrowser({...args,emailToken:wrong}),undefined);assert.equal(s.db.sqlite.prepare('SELECT attempts FROM signup_mail_bindings').get().attempts,0);for(let i=0;i<6;i++)assert.equal(await s.service.beginBrowser({...args,cookieBinding:'z'.repeat(48),emailToken:mail.code}),undefined);assert.equal(s.db.sqlite.prepare('SELECT attempts FROM human_email_codes').get().attempts,0);assert.ok(await s.service.beginBrowser({...args,emailToken:mail.code}));});
+test('platform report rides the signup ceremony into the session info row; absent or malformed stores none',async()=>{
+ for(const platform of [{browser:'opera',os:'chromeos',name:null},undefined,{browser:'netscape',os:'mac',name:null}]){
+  const s=await setup();let token;await new SignupEmailService(s.db,{clock:()=>NOW,deliver:async p=>{token=p.token;}}).request({email:'a@example.com',clientAddress:'trusted',cookieBinding:COOKIE});
+  const c=await s.service.beginBrowser({email:'a@example.com',emailToken:token,cookieBinding:COOKIE,challenge:await pkceChallenge(VERIFIER),state:STATE,redirectUri:REDIRECT,...(platform===undefined?{}:{platform})});assert.ok(c);
+  const h=await verify(s,c);assert.ok(h);assert.ok(await s.service.completeBrowser({handoff:h.handoff,cookieBinding:COOKIE}));
+  const info=s.db.sqlite.prepare('SELECT browser,os,name FROM device_session_info').get();
+  if(platform&&platform.browser==='opera'){assert.equal(info.browser,'opera');assert.equal(info.os,'chromeos');assert.equal(info.name,null);}else assert.equal(info,undefined);
+  s.db.sqlite.close();
+ }
+});
