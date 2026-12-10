@@ -4,6 +4,11 @@ import {drainSome,Budget,ROW_MIN_BUDGET,foregroundBudget,FOREGROUND_DELIVERY_MAX
 import {createQueryMeter} from './query-meter.js';
 export const WRITERS=new Map([
  ['POST /v1/manage/totp',[201]],
+ // These can commit a visibility change. Invite creation/revocation and hiding a contact do not.
+ // Share-by-email has one uniform success response, whether it granted access or only sent an invite.
+ ['POST /v1/manage/sharing/share-by-email',[200]],['POST /v1/manage/sharing/invite/accept',[200]],
+ ['POST /v1/manage/sharing/grant/create',[200]],['POST /v1/manage/sharing/grant/update',[200]],['POST /v1/manage/sharing/grant/revoke',[200]],
+ ['POST /v1/manage/entry/delete',[200]],['POST /v1/manage/entry/remove',[200]],
  ['POST /v1/manage/assignment/finish',[200]],['POST /v1/manage/rule-intent/finish',[200]],['POST /auth/device/logout',[200,204,303]],['POST /auth/phone-session/logout',[204]],['GET /auth/device/logout',[200,204,303]],
  ['POST /auth/recovery/email/complete-finish',[200,204]],['POST /auth/native/recovery/email/complete-finish',[200,204]],['POST /v1/manage/recovery/consume-change',[200,204]],['PUT /v1/manage/organization',[200,204]],
  // Every writer of device_sessions.revoked_at and account_security.generation was audited: recovery/finish (session-revoke, passkey-revoke), consume-change,
