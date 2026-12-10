@@ -58,7 +58,7 @@ export class NativeGoogle{
   const claimed=await this.db.prepare('DELETE FROM native_google_nonces WHERE nonce_id=?1 AND secret_digest=?2 AND created_at<=?3 AND expires_at>?3 RETURNING nonce_id').bind(n.tokenId,digestToHex(await digestSecret(n.secret)),now).first();
   if(!claimed)return {status:'denied'};
   let identity;try{identity=googleEmailEvidence(claims);}catch{return {status:'denied'};}
-  const account=await this.accounts.resolve(identity);
+  const account=await this.accounts.resolve(identity,{preserveMissingProfile:true});
   if(account?.status==='existing-account'&&typeof this.continuations==='function'){
    // The Google subject is not linked yet but this mailbox already has an account: same pending link the web uses. It is bound to this
    // install's renewal key, owner-bound, and only a fresh passkey step-up for that owner can link and sign in.
@@ -141,7 +141,7 @@ export class NativeGoogle{
   const p=await this.pending(token,renewalKey);if(!p)return {status:'denied'};
   let ok=false;try{ok=await p.c.verify({token,ceremony,response});}catch{ok=false;}if(!ok)return {status:'denied'};
   const data=await p.c.consume({token,binding:bind(renewalKey)});if(!data?.ownerId)return {status:'denied'};
-  const account=await this.accounts.resolve(data.identity);
+  const account=await this.accounts.resolve(data.identity,{preserveMissingProfile:true});
   if(account?.status!=='linked'||account.ownerId!==data.ownerId||account.generation!==data.expectedGeneration)return {status:'denied'};
   const r=await this.issue({account,identity:data.identity,renewalKey,recognition,remember:data.remember===true,strong:true,verifiedAt:this.now(),platform});
   return r.status==='ok'?r:{status:'denied'};

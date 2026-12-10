@@ -53,3 +53,14 @@ test('a Google sign-in stores, refreshes and clears the display name; invalid na
  await x.google.resolve({...id,name:'bad\u202ename'});assert.equal(name(),null,'an invalid claim clears it');
  await x.google.resolve({...id,name:'Abe M'});await x.google.resolve(id);assert.equal(name(),null,'a missing claim clears it');
 });
+test('preserveMissingProfile (native Credential Manager sign-ins) never clears stored values and still updates carried claims',async()=>{
+ const x=await setup();link(x,null);const id={issuer:ISS,subject:'sub-1',email:'a@gmail.com',authoritative:true};
+ const row=()=>{const r=x.db.sqlite.prepare('SELECT picture p, display_name n FROM provider_identities').get();return{p:r.p,n:r.n};};
+ const keep={preserveMissingProfile:true};
+ await x.google.resolve({...id,picture:OK,name:'Abe M'});assert.deepEqual(row(),{p:OK,n:'Abe M'},'seeded by a full browser sign-in');
+ await x.google.resolve(id,keep);assert.deepEqual(row(),{p:OK,n:'Abe M'},'a claim-less CM token clears nothing');
+ await x.google.resolve({...id,name:'Abe'},keep);assert.deepEqual(row(),{p:OK,n:'Abe'},'a carried name updates, picture preserved');
+ await x.google.resolve({...id,picture:'https://lh3.googleusercontent.com/a/new=s96-c'},keep);assert.deepEqual(row(),{p:'https://lh3.googleusercontent.com/a/new=s96-c',n:'Abe'},'a carried picture updates, name preserved');
+ await x.google.resolve({...id,picture:'https://evil.test/x'},keep);assert.deepEqual(row(),{p:'https://lh3.googleusercontent.com/a/new=s96-c',n:'Abe'},'an invalid carried claim stores nothing and clears nothing');
+ await x.google.resolve(id);assert.equal(row().p,null,'browser flow without the flag still clears');
+});
