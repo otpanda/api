@@ -15,8 +15,8 @@ const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda
 const limiter=(name,log,ok=true)=>({limit:async()=>{log.push(name);return {success:ok};}});
 const req=(path,{method='GET',headers={},body}={})=>{const r=new Request(API+path,{method,headers:{'CF-Connecting-IP':'192.0.2.1',...headers},...(body?{body}:{})});Object.defineProperty(r,'cf',{value:{colo:'LHR',httpProtocol:'HTTP/2',tlsVersion:'TLSv1.3'}});return r;};
 function world({realtime=true,drop=[]}={}){
- const raw=database(),meter=createQueryMeter(raw),calls=[],stub={n:0,connects:0},nsCalls=[];
- const ns={idFromName:n=>n,get:id=>({fetch:async(u,init)=>{const url=typeof u==='string'?u:u.url;if(url.endsWith('/connect'))stub.connects++;else stub.n++;nsCalls.push(url);return new Response(null,{status:url.endsWith('/connect')?200:204});}})};
+ const raw=database(),meter=createQueryMeter(raw),calls=[],stub={n:0,connects:0,messages:[]},nsCalls=[];
+ const ns={idFromName:n=>n,get:id=>({fetch:async(u,init)=>{const url=typeof u==='string'?u:u.url;if(url.endsWith('/connect'))stub.connects++;else {stub.n++;stub.messages.push({id,body:JSON.parse(init.body)});}nsCalls.push(url);return new Response(null,{status:url.endsWith('/connect')?200:204});}})};
  const env={DEPLOYMENT_STAGE:'auth-only',AUTH_ONLY_SIGNUP_EMAIL:'owner@example.test',DB:meter.db,BREVO_API_KEY:'synthetic',BREVO_SENDER_EMAIL:'project@example.test',BREVO_REPLY_TO_EMAIL:'project@example.test'};
  for(const k of ['SIGNUP_ADDRESS_LIMIT','SIGNUP_GLOBAL_LIMIT','SIGNUP_VERIFY_ADDRESS_LIMIT','SIGNUP_VERIFY_GLOBAL_LIMIT','IDENTITY_ADDRESS_LIMIT','IDENTITY_AUTH_GLOBAL_LIMIT','IDENTITY_READ_GLOBAL_LIMIT'])env[k]=limiter(k,calls);
  if(realtime){env.REALTIME_HUB=ns;env.REALTIME_ADDRESS_LIMIT=limiter('REALTIME_ADDRESS_LIMIT',calls);env.REALTIME_GLOBAL_LIMIT=limiter('REALTIME_GLOBAL_LIMIT',calls);env.REALTIME_TICKET_LIMIT=limiter('REALTIME_TICKET_LIMIT',calls);}
@@ -90,4 +90,61 @@ test('real passkey enrollment through public entry drains committed entry hint w
  const total=w.calls.length+w.meter.count()-q0+w.stub.n;assert.ok(total<=COMBINED_CEILING,'total '+total);console.log('# authenticator enrollment combined calls '+total+' of45');
  assert.equal((await w.raw.prepare('SELECT count(*) n FROM realtime_outbox').first()).n,0);assert.equal((await w.raw.prepare('SELECT count(*) n FROM totp_seeds').first()).n,1);
  waits.length=0;assert.equal((await send('/v1/manage/totp',{...input,token:challenge.token,response})).status,403);assert.equal(waits.length,0);assert.equal(w.stub.n,1);w.raw.sqlite.close();
+});
+
+test('sharing changes refresh the already-open recipient through the public foreground drain, without a cron tick',async()=>{
+ const w=world(),worker=createAuthOnlyWorker();
+ try{
+  w.env.ACTIVE_KEY_ID='synthetic';w.env.ENCRYPTION_KEYRING=JSON.stringify([{id:'synthetic',key:Buffer.alloc(32,11).toString('base64url')}]);
+  const owner=await account(w.raw,'owner-a@example.test'),recipient=await account(w.raw,'recipient-b@example.test'),other=await account(w.raw,'other-c@example.test');
+  const waits=[],ctx={waitUntil:p=>waits.push(p)};
+  const send=(p,user,b)=>worker.fetch(req(p,{method:b?'POST':'GET',headers:{Origin:APP,Authorization:'Bearer '+user.access,...(b?{'Content-Type':'application/json'}:{})},body:b?JSON.stringify(b):undefined}),w.env,ctx);
+  for(const user of [owner,recipient,other]){
+   const ticket=await worker.fetch(req('/auth/realtime/ticket',{method:'POST',headers:{Origin:APP,Authorization:'Bearer '+user.access}}),w.env,ctx);
+   assert.equal(ticket.status,200);
+   const {ticket:proof}=await ticket.json();
+   const opened=await worker.fetch(req('/auth/realtime',{headers:{Origin:APP,Upgrade:'websocket','Sec-WebSocket-Protocol':'otpanda.v1, '+proof}}),w.env,ctx);
+   assert.equal(opened.status,200);
+  }
+  const entries=async user=>{const r=await send('/v1/manage/entries',user);assert.equal(r.status,200);return (await r.json()).entries;};
+  async function add(account,counter){
+   const fixture={label:account,account,secret:'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'};
+   const started=await send('/v1/manage/totp/begin',owner,fixture);assert.equal(started.status,200);
+   const challenge=await started.json();
+   const made=await send('/v1/manage/totp',owner,{...fixture,token:challenge.token,response:owner.authenticator.assertion({expected:challenge.options.challenge,counter})});
+   assert.equal(made.status,201);await Promise.all(waits.splice(0));
+   return (await entries(owner)).find(e=>e.label===account).entry_id;
+  }
+  const entryId=await add('Fixture OTP',1), replacementId=await add('Other Fixture OTP',2);
+  let shown=await entries(recipient);assert.deepEqual(shown,[]);
+  async function write(path,body,expected,actor=owner){
+   assert.equal(waits.length,0);w.calls.length=0;w.stub.messages.length=0;
+   const before=w.meter.count(),sent=w.stub.n;
+   const r=await send(path,actor,body);assert.equal(r.status,200,path);
+   assert.equal(waits.length,1,'successful visibility-changing write schedules foreground drain');
+   await Promise.all(waits.splice(0));
+   assert.ok(w.calls.length+w.meter.count()-before+w.stub.n-sent<=COMBINED_CEILING);
+   for(const msg of w.stub.messages)assert.deepEqual(msg.body,{v:1,t:'changed'});
+   assert.ok(w.stub.messages.some(x=>x.id===recipient.ownerId),'recipient receives a fresh hint');
+   assert.ok(!w.stub.messages.some(x=>x.id===other.ownerId),'unrelated open account receives no hint');
+   if(w.stub.messages.some(x=>x.id===recipient.ownerId))shown=await entries(recipient);
+   assert.deepEqual(shown.map(e=>e.entry_id),expected);
+  }
+  await write('/v1/manage/sharing/share-by-email',{email:'recipient-b@example.test',mode:'allow',entryIds:[entryId],canDelegate:false},[entryId]);
+  const contacts=await send('/v1/manage/sharing/contacts/list',owner,{});assert.equal(contacts.status,200);assert.equal(waits.length,0);
+  const [{contactRef}]=(await contacts.json()).contacts;
+  const terms={contactRef,mode:'allow',entryIds:[entryId],canDelegate:false};
+  const invalid=await send('/v1/manage/sharing/grant/update',owner,{...terms,mode:'invalid'});
+  assert.equal(invalid.status,400);assert.equal(waits.length,0);
+  await write('/v1/manage/sharing/grant/update',{...terms,entryIds:[replacementId]},[replacementId]);
+  await write('/v1/manage/sharing/grant/update',terms,[entryId]);
+  await write('/v1/manage/sharing/grant/revoke',{contactRef},[]);
+  await write('/v1/manage/sharing/grant/create',terms,[entryId]);
+  await write('/v1/manage/entry/remove',{entryId:entryId},[],recipient);
+  const invite=await send('/v1/manage/sharing/invite/create',owner,{mode:'allow',entryIds:[entryId],canDelegate:false,ttlSeconds:3600});
+  assert.equal(invite.status,200);assert.equal(waits.length,0);
+  const {token}=await invite.json();
+  await write('/v1/manage/sharing/invite/accept',{token},[entryId],recipient);
+  await write('/v1/manage/entry/delete',{entryId:entryId},[]);
+ }finally{w.raw.sqlite.close();}
 });
