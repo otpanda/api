@@ -25,6 +25,13 @@ test('overview returns the picture only for an active Google link with a valid s
  x.db.sqlite.prepare('UPDATE provider_identities SET picture=?').run('https://evil.test/x.png');assert.equal('picture' in await x.overview(),false,'a bad stored value is never returned');
  x.db.sqlite.prepare('UPDATE provider_identities SET picture=?').run(OK);x.db.sqlite.prepare('UPDATE provider_identities SET revoked_at=1').run();assert.equal('picture' in await x.overview(),false,'unlinked, no picture');
 });
+test('overview returns the display name only for an active Google link with a valid stored name, and re-validates on read',async()=>{
+ const x=await setup();assert.equal('name' in await x.overview(),false,'no link, no key');
+ link(x,null);assert.equal('name' in await x.overview(),false,'linked without a name, no key');
+ x.db.sqlite.prepare('UPDATE provider_identities SET display_name=?').run('Abe M');const o=await x.overview();assert.equal(o.name,'Abe M');assert.equal(o.google,true);
+ x.db.sqlite.prepare('UPDATE provider_identities SET display_name=?').run('bad\u202ename');assert.equal('name' in await x.overview(),false,'a bad stored value is never returned');
+ x.db.sqlite.prepare('UPDATE provider_identities SET display_name=?').run('Abe M');x.db.sqlite.prepare('UPDATE provider_identities SET revoked_at=1').run();assert.equal('name' in await x.overview(),false,'unlinked, no name');
+});
 test('a Google sign-in refreshes or clears the stored picture; invalid claims never store',async()=>{
  const x=await setup();link(x,null);const id={issuer:ISS,subject:'sub-1',email:'a@gmail.com',authoritative:true};
  assert.equal((await x.google.resolve({...id,picture:OK})).status,'linked');assert.equal(x.row().picture,OK);
