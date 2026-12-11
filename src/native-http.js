@@ -42,7 +42,7 @@ export function createNativeHttp({sessions,native,db,google,passkeys,assetFinger
    if(request.method!=='GET')return none(405);const nonce=base64urlEncode(crypto.getRandomValues(new Uint8Array(18)));
    return page(nonce,'<h1>Open the OTPanda app</h1><p>Return to the OTPanda app to finish signing in. You can close this page.</p>');
   }
-  const approve=p==='/auth/native/approve',tokenRoute=['/auth/native/exchange','/auth/native/challenge','/auth/native/renew','/auth/native/logout','/auth/native/google/begin','/auth/native/google/complete','/auth/native/passkey/begin','/auth/native/passkey/complete','/auth/native/google/continue/begin','/auth/native/google/continue/finish','/auth/native/google/verify/status','/auth/native/google/verify/complete','/auth/native/google/verify/wait-ticket'].includes(p);
+  const approve=p==='/auth/native/approve',tokenRoute=['/auth/native/exchange','/auth/native/challenge','/auth/native/renew','/auth/native/logout','/auth/native/google/begin','/auth/native/google/complete','/auth/native/passkey/begin','/auth/native/passkey/complete','/auth/native/google/continue/begin','/auth/native/google/continue/finish','/auth/native/google/verify/status','/auth/native/google/verify/complete','/auth/native/google/verify/wait-ticket','/auth/native/google/verify/passkey-begin','/auth/native/google/verify/passkey-finish'].includes(p);
   if(p==='/auth/native/google/verify/wait'){
    // Requester wait socket for a pending Google sign-in on this install. GET upgrade, NO Origin, the one-use ticket in Sec-WebSocket-Protocol.
    // Without a wired hub the route does not exist (the app keeps its bounded backoff poll). Content-free: on open the app re-reads its status.
@@ -72,8 +72,20 @@ export function createNativeHttp({sessions,native,db,google,passkeys,assetFinger
     const r=await google.complete({idToken:d.id_token,renewalKey:d.renewal_key,recognition:d.recognition,remember:d.remember,verify:d.verify===true,platform,enroll});
     if(r.status==='ok')return json({device_id:r.device.deviceId,access:r.device.access,access_expires_at:r.device.accessExpiresAt,...(r.device.enrollGrant?{enroll_grant:r.device.enrollGrant}:{}),...(r.device.seedEnrollGrant?{seed_enroll_grant:r.device.seedEnrollGrant,seed_enroll_grant_expires_at:r.device.seedEnrollGrantExpiresAt}:{}),...(r.device.recognition?{recognition:r.device.recognition}:{})},200,{'Cache-Control':'no-store'});
     if(r.status==='continue_required')return json({status:'continue_required',kind:'link',continuation:r.continuation.token,email:r.continuation.email,expires_at:r.continuation.expiresAt},200,{'Cache-Control':'no-store'});
-    if(r.status==='verification_required')return json({status:'verification_required',pending:r.pending.token,expires_at:r.pending.expiresAt},200,{'Cache-Control':'no-store'});
+    if(r.status==='verification_required'){
+     const available=passkeys&&typeof google.verifyPasskeyAvailable==='function'&&await google.verifyPasskeyAvailable({token:r.pending.token,renewalKey:d.renewal_key,passkeys}).catch(()=>false);
+     return json({status:'verification_required',pending:r.pending.token,expires_at:r.pending.expiresAt,...(available?{passkey_available:true}:{})},200,{'Cache-Control':'no-store'});
+    }
     return r.status==='browser_required'?failure(409,'browser_required'):r.status==='unavailable'?failure(503,'unavailable'):failure(401,'invalid_grant');
+   }
+   if(p==='/auth/native/google/verify/passkey-begin'||p==='/auth/native/google/verify/passkey-finish'){
+    if(!google?.configured||!passkeys||typeof google.verifyPasskeyBegin!=='function'||typeof google.verifyPasskeyFinish!=='function')return failure(503,'unavailable');
+    const begin=p.endsWith('/passkey-begin'),d=await jsonBody(request,begin?['pending,renewal_key']:['pending,renewal_key,response,token'],16384);
+    if(!d||typeof d.pending!=='string'||!d.pending||d.pending.length>200||typeof d.renewal_key!=='string'||!d.renewal_key||d.renewal_key.length>512||!await importRenewalKey(d.renewal_key))return failure(400,'invalid_request');
+    const info={token:d.pending,renewalKey:d.renewal_key,passkeys};
+    if(begin){const c=await google.verifyPasskeyBegin(info);return c?json({token:c.token,options:c.options,expires_at:c.expiresAt},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');}
+    if(typeof d.token!=='string'||!d.token||d.token.length>200||!d.response||typeof d.response!=='object'||Array.isArray(d.response))return failure(400,'invalid_request');
+    return await google.verifyPasskeyFinish({...info,ceremony:d.token,response:d.response})?json({status:'approved'},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');
    }
    if(p==='/auth/native/google/verify/status'||p==='/auth/native/google/verify/complete'||p==='/auth/native/google/verify/wait-ticket'){
     // Protected owner on a new install: the pending made by google/complete is read and, once a signed-in client approved by number, completed here.

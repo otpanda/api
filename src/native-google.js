@@ -8,7 +8,7 @@ import {GoogleAccountService} from './google-account.js';
 import {importRenewalKey} from './access-renewal.js';
 import {FirstPasskeyEnrollment} from './first-passkey-enrollment.js';
 import {hashText} from './sessions.js';
-import {ExtraVerification} from './extra-verification.js';
+import {ExtraVerification,ACTION} from './extra-verification.js';
 const RECOVERY_WINDOW=10*60_000;
 const ISS=new Set(['https://accounts.google.com','accounts.google.com']),NONCE_TTL=300_000,LEEWAY=60_000,MAX_TOKEN=8192;
 const b64=t=>{if(typeof t!=='string'||!/^[A-Za-z0-9_-]+$/.test(t)||t.length%4===1)throw new TypeError('b64');const b=atob(t.replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from(b,c=>c.charCodeAt(0));};
@@ -84,6 +84,29 @@ export class NativeGoogle{
   if(!await importRenewalKey(renewalKey))return {status:'denied'};
   const b=await this.pendingBinding(renewalKey),r=await this.protection.poll({token,browserBindingDigest:b.binding});
   return r.status==='waiting'?{status:'waiting',...(r.number?{number:r.number}:{})}:{status:r.status};
+ }
+ // Derive owner and exact action from the live native pending attempt. Never
+ // accept those fields from a requester or use a discoverable sign-in proof.
+ async #verifyPasskeyContext({token,renewalKey}){
+  if(!await importRenewalKey(renewalKey))return undefined;
+  const t=await this.protection.parseToken(token);if(!t)return undefined;
+  const {binding}=await this.pendingBinding(renewalKey),now=this.now();
+  const row=await this.db.prepare("SELECT p.owner_id FROM pending_logins p JOIN account_security s ON s.owner_id=p.owner_id AND s.generation=p.generation JOIN provider_identities g ON g.identity_id=p.provider_identity_id AND g.owner_id=p.owner_id AND g.revoked_at IS NULL WHERE p.pending_id=?1 AND p.secret_digest=?2 AND p.browser_binding_digest=?3 AND p.context='native' AND p.created_at<=?4 AND p.expires_at>?4 AND p.approved_at IS NULL AND p.consumed_at IS NULL AND p.canceled_at IS NULL").bind(t.id,t.digest,binding,now).first();
+  return row?{pendingId:t.id,ownerId:row.owner_id,action:ACTION.approve(t.id),binding:JSON.stringify(['native-google-protection-v1',token,binding])}:undefined;
+ }
+ async verifyPasskeyAvailable({token,renewalKey,passkeys}){
+  const c=await this.#verifyPasskeyContext({token,renewalKey});
+  return !!c&&(await passkeys.active(c.ownerId)).length>0;
+ }
+ async verifyPasskeyBegin({token,renewalKey,passkeys}){
+  const c=await this.#verifyPasskeyContext({token,renewalKey});
+  if(!c||!(await passkeys.active(c.ownerId)).length)return undefined;
+  return passkeys.begin({purpose:'step-up',ownerId:c.ownerId,binding:c.binding,action:c.action});
+ }
+ async verifyPasskeyFinish({token,renewalKey,passkeys,ceremony,response}){
+  const c=await this.#verifyPasskeyContext({token,renewalKey});if(!c)return false;
+  const proof=await passkeys.finishAuthentication({token:ceremony,ownerId:c.ownerId,binding:c.binding,action:c.action,response});
+  return !!proof&&await this.protection.approveWithPasskey({proof,pendingId:c.pendingId})===true;
  }
  // Requester wait-socket ticket, only for THIS install (the pending token alone is not enough: the key binding must match).
  async verifyWaitTicket({token,renewalKey}){
