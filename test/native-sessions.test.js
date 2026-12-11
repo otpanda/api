@@ -122,16 +122,34 @@ test('concurrent logout operations on one device produce exactly one durable rec
  const l1=await f.native.challenge({deviceId:e.deviceId,purpose:'logout'}),l2=await f.native.challenge({deviceId:e.deviceId,purpose:'logout'});
  const b1={deviceId:e.deviceId,nonce:l1.nonce,expiresAt:l1.expiresAt},b2={deviceId:e.deviceId,nonce:l2.nonce,expiresAt:l2.expiresAt};
  const s1=await sign(k,{purpose:'logout',...b1}),s2=await sign(k,{purpose:'logout',...b2});
- const r=await Promise.all([f.native.logout({...b1,signature:s1}),f.native.logout({...b2,signature:s2})]);
- assert.deepEqual(r.sort(),[false,true],'exactly one operation completes the revocation');
+ const requests=[{...b1,signature:s1},{...b2,signature:s2}];
+ // Both requests finish signature verification, but request 2 commits first.
+ // Promise.all preserves input order, not completion order.
+ const verify=f.native.verified.bind(f.native);
+ let firstVerified,secondFinished;
+ const ready=new Promise(resolve=>{firstVerified=resolve;});
+ const committed=new Promise(resolve=>{secondFinished=resolve;});
+ f.native.verified=async args=>{
+  const verified=await verify(args);
+  if(args.purpose==='logout'&&args.nonce===l1.nonce){firstVerified();await committed;}
+  return verified;
+ };
+ const first=f.native.logout(requests[0]);
+ await ready;
+ const second=f.native.logout(requests[1]).finally(secondFinished);
+ const r=await Promise.all([first,second]);
+ f.native.verified=verify;
+ assert.deepEqual(r,[false,true],'the second operation was allowed to commit first');
  assert.equal(f.q('SELECT count(*) n FROM native_logout_receipts WHERE device_id=?',e.deviceId).n,1,'unique completed operation per device');
- assert.equal(await f.native.logout({...b1,signature:s1}),true,'the completed operation replays');
- assert.equal(await f.native.logout({...b2,signature:s2}),false,'the losing distinct operation never settles');
+ const winner=r.indexOf(true);
+ assert.equal(await f.native.logout(requests[winner]),true,'the completed operation replays');
+ assert.equal(await f.native.logout(requests[1-winner]),false,'the losing distinct operation never settles');
  // Concurrent IDENTICAL requests: both settle from the single completed operation.
  const k2=await newKey(),e2=await f.bind(k2,'q'.repeat(43));
  const l3=await f.native.challenge({deviceId:e2.deviceId,purpose:'logout'}),b3={deviceId:e2.deviceId,nonce:l3.nonce,expiresAt:l3.expiresAt};
  const s3=await sign(k2,{purpose:'logout',...b3});
- await Promise.all([f.native.logout({...b3,signature:s3}),f.native.logout({...b3,signature:s3})]);
+ const identical=await Promise.all([f.native.logout({...b3,signature:s3}),f.native.logout({...b3,signature:s3})]);
+ assert.deepEqual(identical,[true,true],'both calls settle the identical authorized operation');
  assert.equal(await f.native.logout({...b3,signature:s3}),true,'identical replay settles');
  assert.equal(f.q('SELECT count(*) n FROM native_logout_receipts WHERE device_id=?',e2.deviceId).n,1);
  f.db.sqlite.close();});
