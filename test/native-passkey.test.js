@@ -135,7 +135,7 @@ async function deviceKey(){const kp=await crypto.subtle.generateKey({name:'ECDSA
 const enrollBody=k=>({secretHash:k.secretHash});
 async function signInEnrolling(f,key,k,over={}){
  const b=await (await f.post('/auth/native/passkey/begin',{renewal_key:key,enroll:enrollBody(k)})).json();
- return f.post('/auth/native/passkey/complete',{renewal_key:key,token:b.token,response:f.assertion(b.options.challenge),enroll:over.enroll??enrollBody(k)});
+ return f.post('/auth/native/passkey/complete',{renewal_key:key,token:b.token,response:f.assertion(b.options.challenge,over.assertion??{}),enroll:over.enroll??enrollBody(k)});
 }
 async function seedSync(f){
  const cipher=new SeedCipher({keys:new Map([['t',await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt'])]]),activeKeyId:'t'});
@@ -176,6 +176,36 @@ test('passkey sign-in grant: swapping the key between begin and complete fails t
  const k2=await deviceKey(),r=await signInEnrolling(f,await newKey(),k2),d=await r.json();
  f.setNow(NOW+120001);const late=new SeedSync({db:f.db,cipher:svc.cipher,clock:()=>NOW+120001});
  assert.equal(await late.enrollBeginWithGrant({user:userOf(f,d),installId:k2.installId,keyId:k2.keyId,publicJwk:k2.jwk,grant:d.seed_enroll_grant,secret:k2.secret}),undefined,'expired');
+});
+test('same-install re-sign-in: the new session\'s grant links it to the install\'s active offline key (app#525)',async()=>{
+ const f=await fixture(),key=await newKey(),k=await deviceKey(),svc=await seedSync(f);
+ // First sign-in enrolls the install's key through its grant.
+ const d1=await (await signInEnrolling(f,key,k)).json(),user1=userOf(f,d1);
+ const c=await svc.enrollBeginWithGrant({user:user1,installId:k.installId,keyId:k.keyId,publicJwk:k.jwk,grant:d1.seed_enroll_grant,secret:k.secret});assert.ok(c);
+ const sig=base64urlEncode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},k.kp.privateKey,seedSyncProofMessage('seed-sync-enroll',c.challenge))));
+ assert.deepEqual(await svc.enrollFinish({user:user1,token:c.token,signature:sig}),{keyId:k.keyId});
+ // Same install signs in again: a new session with its own grant, no re-enrollment.
+ const k2=await deviceKey(),d2=await (await signInEnrolling(f,await newKey(),k2,{assertion:{counter:2}})).json(),user2=userOf(f,d2);
+ assert.notEqual(d2.device_id,d1.device_id);
+ const tag=async(dev)=>(await f.db.prepare('SELECT EXISTS(SELECT 1 FROM seed_sync_keys k WHERE k.owner_id=?1 AND k.revoked_at IS NULL AND (k.enrolled_device_id=?2 OR k.last_device_id=?2)) t').bind(f.account.ownerId,dev).first()).t;
+ assert.equal(await tag(d2.device_id),0,'the new session starts untagged');
+ assert.equal(await svc.linkSessionWithGrant({user:user2,keyId:k.keyId,grant:'otpda_'+'A'.repeat(48),secret:k2.secret}),undefined,'unknown grant');
+ assert.equal(await svc.linkSessionWithGrant({user:user2,keyId:k.keyId,grant:d2.seed_enroll_grant,secret:k.secret}),undefined,'the first sign-in secret cannot spend the new grant');
+ assert.equal(await svc.linkSessionWithGrant({user:user2,keyId:k.keyId,grant:d2.seed_enroll_grant}),undefined,'no secret');
+ assert.equal(await svc.linkSessionWithGrant({user:{...user2,deviceId:'other-device'},keyId:k.keyId,grant:d2.seed_enroll_grant,secret:k2.secret}),undefined,'another session cannot use it');
+ assert.deepEqual(await svc.linkSessionWithGrant({user:user2,keyId:k.keyId,grant:d2.seed_enroll_grant,secret:k2.secret}),{linked:true});
+ assert.equal(await svc.linkSessionWithGrant({user:user2,keyId:k.keyId,grant:d2.seed_enroll_grant,secret:k2.secret}),undefined,'single use');
+ const row=await f.db.prepare('SELECT enrolled_device_id,last_device_id,revoked_at FROM seed_sync_keys WHERE key_id=?1').bind(k.keyId).first();
+ assert.equal(row.enrolled_device_id,d1.device_id,'enrollment attribution is kept');
+ assert.equal(row.last_device_id,d2.device_id,'the new session is linked');
+ assert.equal(row.revoked_at,null);
+ assert.equal(await tag(d2.device_id),1,'the new session shows worksOffline');
+ assert.equal(await tag(d1.device_id),1,'the enrolling session stays tagged while enrolled_device_id names it');
+ // A revoked key links nothing: the tag follows actual capability.
+ await f.db.prepare('UPDATE seed_sync_keys SET revoked_at=?2 WHERE key_id=?1').bind(k.keyId,NOW+7).run();
+ const k3=await deviceKey(),d3=await (await signInEnrolling(f,await newKey(),k3,{assertion:{counter:3}})).json();
+ assert.equal(await svc.linkSessionWithGrant({user:userOf(f,d3),keyId:k.keyId,grant:d3.seed_enroll_grant,secret:k3.secret}),undefined,'a revoked key links nothing');
+ assert.equal(await tag(d3.device_id),0);
 });
 test('passkey begin and complete refuse a platform or enroll key in the wrong place',async()=>{
  const f=await fixture(),key=await newKey();
