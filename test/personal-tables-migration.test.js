@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {database} from './sqlite-helper.js';
 import {PersonalOrganizationStore} from '../src/personal-organization.js';
-const NOW=1800000000000,FILE='0084_personal_tables.sql';
+const NOW=1800000000000,FILE='0084_personal_tables.sql',STAMPS='0095_personal_tag_edit_stamps.sql';
+function migrateOrganization(db){db.migrate(FILE);db.migrate(STAMPS);}
 function old(){
- const db=database(':memory:',{skip:[FILE]}),q=(sql,...a)=>db.sqlite.prepare(sql).run(...a);
+ const db=database(':memory:',{skip:[FILE,STAMPS]}),q=(sql,...a)=>db.sqlite.prepare(sql).run(...a);
  for(const id of ['u1','u2','u3'])q('INSERT INTO accounts VALUES (?,?)',id,NOW);
  for(const e of ['e1','e2','e3'])q("INSERT INTO entries(entry_id,owner_id,service_id,label,created_at) VALUES (?,'u1','service','L',?)",e,NOW);
  return {db,q};
@@ -16,11 +17,14 @@ test('0084 copies tags and pins out of old documents, skips gone entries, keeps 
  q("INSERT INTO personal_organization(viewer_id,revision,document,updated_at) VALUES ('u2',0,'{\"tags\":[],\"entries\":[]}',?)",NOW);
  // A newer per-field edit recorded before the migration must survive.
  q("INSERT INTO workspace_metadata_winners VALUES ('u1','e1','pinned','false',?,'dev','op',?)",NOW+5,NOW+5);
- db.migrate(FILE);
+ migrateOrganization(db);
  const store=new PersonalOrganizationStore(db,{clock:()=>NOW});
  const got=await store.read('u1');
  assert.equal(got.revision,4);
  assert.deepEqual(got.tags,[{id:'t1',label:'Work'},{id:'t2',label:'Home'}]);
+ for(const row of db.sqlite.prepare("SELECT edited_at,edit_device,edit_operation FROM personal_tags WHERE viewer_id='u1'").all()){
+  assert.equal(row.edited_at,NOW-1000);assert.equal(row.edit_device,'server');assert.equal(row.edit_operation,'pre_sync');
+ }
  assert.deepEqual(got.entries,[{entryId:'e1',pinned:false,tagIds:['t1','t2']},{entryId:'e2',pinned:false,tagIds:['t2']}]);
  assert.deepEqual(await store.read('u2'),{revision:0,tags:[],entries:[]});
  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM workspace_metadata_winners WHERE entry_id='deleted'").get().n,0);
@@ -30,7 +34,7 @@ test('0084 copies tags and pins out of old documents, skips gone entries, keeps 
  db.sqlite.close();
 });
 test('after 0084 deleting an entry or a tag leaves nothing dangling',async()=>{
- const {db,q}=old();db.migrate(FILE);
+ const {db,q}=old();migrateOrganization(db);
  const store=new PersonalOrganizationStore(db,{clock:()=>NOW});
  const doc={tags:[{id:'t1',label:'Work'}],entries:[{entryId:'e1',pinned:true,tagIds:['t1']},{entryId:'e2',pinned:true,tagIds:[]}]};
  assert.deepEqual(await store.replace('u1',0,doc),{ok:true,revision:1});
@@ -46,7 +50,7 @@ test('after 0084 deleting an entry or a tag leaves nothing dangling',async()=>{
  db.sqlite.close();
 });
 test('a save with many pins and tags stays within a small fixed number of queries',async()=>{
- const {db,q}=old();db.migrate(FILE);
+ const {db,q}=old();migrateOrganization(db);
  for(let i=0;i<120;i++)q("INSERT INTO entries(entry_id,owner_id,service_id,label,created_at) VALUES (?,'u1','service','L',?)",'x'+i,NOW);
  let batchSize=0;const real=db.batch.bind(db);db.batch=async s=>{batchSize=Math.max(batchSize,s.length);return real(s);};
  const store=new PersonalOrganizationStore(db,{clock:()=>NOW});
