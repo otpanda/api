@@ -116,6 +116,24 @@ export class SeedSync {
    return c?{token:c.token,challenge:{ownerId:user.ownerId,keyId,installId,generation:user.generation,challenge:c.nonce,actionDigest:action,expiresAt:c.expiresAt}}:undefined;
   }catch{return;}
  }
+ // Link without enrollment: a sign-in whose install is already enrolled consumes its grant to move the
+ // session link, so Devices & sessions shows "Works offline" on the new session at sign-in time instead of
+ // waiting for the next seed sync to land. Same grant authority as enrollBeginWithGrant (that can plant a
+ // key; moving the link is strictly weaker). Fails closed: a spent, expired or foreign grant, no active key
+ // for this owner and generation, or a session that died mid-call links nothing.
+ async linkSessionWithGrant({user,keyId,grant,secret}){
+  try{
+   if(!keyIdOk(keyId))return;
+   const g=parseAccessToken(grant),sh=await secretHash(secret);if(!g||!sh)return;
+   const now=this.now();
+   const claim=await this.db.prepare(`UPDATE seed_sync_signin_grants SET consumed_at=?1,key_id=?7 WHERE grant_id=?2 AND secret_digest=?3 AND device_id=?4 AND owner_id=?5 AND generation=?6 AND secret_hash=?8 AND consumed_at IS NULL AND created_at<=?1 AND expires_at>?1 AND ${SESSION('?4','?5','?6','?1')} RETURNING credential_id`).bind(now,g.tokenId,digestToHex(await digestSecret(g.secret)),user.deviceId,user.ownerId,user.generation,keyId,sh).first();
+   if(!claim)return;
+   const linked=await this.db.prepare(`UPDATE seed_sync_keys SET last_device_id=?2 WHERE key_id=?1 AND owner_id=?3 AND generation=?4 AND revoked_at IS NULL AND ${SESSION('?2','?3','?4','?5')}`).bind(keyId,user.deviceId,user.ownerId,user.generation,now).run();
+   if(linked.meta.changes<1)return;
+   await this.#event(user.ownerId,keyId,'linked');
+   return {linked:true};
+  }catch{return;}
+ }
  // Begin never reveals key state: a revoked or stale key still gets a challenge, and only the SIGNED finish returns a definitive code.
  async #beginSigned(purpose,{user,keyId,epoch,ephemeralKey,entries}){
   if(!id(keyId)||!epochOk(epoch))return;
