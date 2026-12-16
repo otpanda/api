@@ -62,15 +62,50 @@ export function upsertStatement(db,{ownerId,entryId,field,value,editedAt,device,
  const where=guard?`${guard.sql} AND `:'';
  return db.prepare(`INSERT INTO workspace_metadata_winners(owner_id,entry_id,field,value,edited_at,device,operation,recorded_at) SELECT ?1,?2,?3,?4,?5,?6,?7,?8 ${guard?`WHERE ${guard.sql}`:''} ON CONFLICT(owner_id,entry_id,field) DO UPDATE SET value=excluded.value,edited_at=excluded.edited_at,device=excluded.device,operation=excluded.operation,recorded_at=excluded.recorded_at WHERE ${where}${NEWER}`).bind(ownerId,entryId,field,JSON.stringify(value),editedAt,device,operation,recordedAt,...(guard?guard.bind:[]));
 }
+// Canonical organization cap, shared by the legacy whole-document writer and
+// typed edits so neither can commit a projection the other cannot save. The
+// legacy HTTP cap applies to the ENTIRE {revision,document} PUT envelope, so
+// the same envelope (with the post-write revision) is what every growing
+// writer measures.
+export const ORGANIZATION_MAX_BYTES=131072;
+// Canonical organization projection from tag definitions and per-field
+// winner rows (decoded values); override replaces one field row.
+export function organizationProjection(tags,fields,override){
+ const defined=new Set(tags.map(t=>t.id)),byEntry=new Map();
+ const all=override?[...fields.filter(f=>!(f.entryId===override.entryId&&f.field===override.field)),override]:fields;
+ for(const r of all){
+  if(r.value!==true)continue;
+  const e=byEntry.get(r.entryId)??{entryId:r.entryId,pinned:false,tagIds:[]};
+  if(r.field==='pinned')e.pinned=true;else{const id=r.field.slice(4);if(defined.has(id))e.tagIds.push(id);}
+  byEntry.set(r.entryId,e);
+ }
+ return {tags,entries:[...byEntry.values()].filter(e=>e.pinned||e.tagIds.length>0)};
+}
+// The one projection constraint every writer shares: legacy's populated-entry
+// count cap and the exact UTF-8 {revision,document} envelope at the post-write
+// revision. A mutation may never turn a compatible account incompatible, and a
+// genuinely reducing write (fewer populated entries, smaller envelope) always
+// stays available so an oversized account can recover.
+export function organizationProjectionViolation(document,revision,beforeDocument){
+ if(document.entries.length>1000&&(!beforeDocument||document.entries.length>beforeDocument.entries.length))return 'entry_limit';
+ const bytes=new TextEncoder().encode(JSON.stringify({revision,document})).byteLength;
+ if(bytes>ORGANIZATION_MAX_BYTES){
+  if(!beforeDocument)return 'organization_too_large';
+  const before=new TextEncoder().encode(JSON.stringify({revision:revision-1,document:beforeDocument})).byteLength;
+  if(bytes>=before)return 'organization_too_large';
+ }
+ return null;
+}
 // Server stamp for a legacy online writer (rename/account route, whole-document
 // organization PUT). Written transactionally with the canonical change so a
 // delayed offline arrival never receives a fresh timestamp.
 export function serverStamp(now){return{editedAt:now,device:'server',operation:crypto.randomUUID()};}
 // Overlay newer recorded winners onto an incoming whole-document organization
-// PUT and produce the winner upserts for everything the PUT writes. Keeps the
-// canonical document equal to the per-field latest-edit state: a PUT never
-// silently overwrites a NEWER recorded edit, and its own fields are recorded
-// with the server stamp in the same transaction.
+// PUT and produce the winner upserts for the preferences the PUT actually
+// changes. Keeps the canonical document equal to the per-field latest-edit
+// state: a PUT never silently overwrites a NEWER recorded edit, and only a
+// changed field earns the server stamp, so an unrelated save never redates an
+// unchanged preference and robs a delayed offline edit of its win.
 export async function overlayOrganizationWinners(db,viewerId,document,stamp){
  const winners=new Map();
  for(const w of (await db.prepare('SELECT entry_id AS entry,field,value,edited_at AS editedAt,device,operation FROM workspace_metadata_winners WHERE owner_id=?1').bind(viewerId).all()).results)winners.set(w.entry+'\n'+w.field,w);
@@ -89,13 +124,13 @@ export async function overlayOrganizationWinners(db,viewerId,document,stamp){
   const input=inputEntries.get(entryId);
   let value=field==='pinned'?(input?input.pinned:false):(input?input.tagIds.includes(field.slice(4)):false);
   const existing=winners.get(entryId+'\n'+field);
+  const canonical=existing?JSON.parse(existing.value):false;
   // Same-millisecond sequential online writes must stay ordered: a server
   // stamp bumps past a same-or-later SERVER stamp. A newer stamp from a real
   // client device still wins outright and is overlaid, never restamped.
   const serverTie=existing&&existing.device==='server'&&stamp.device==='server'&&existing.editedAt>=stamp.editedAt;
-  let editedAt=stamp.editedAt;
-  if(existing&&!serverTie&&stampCompare(existing,stamp)>0)value=JSON.parse(existing.value);
-  else{if(serverTie)editedAt=existing.editedAt+1;upserts.push({entryId,field,value,editedAt});}
+  if(existing&&!serverTie&&stampCompare(existing,stamp)>0)value=canonical;
+  else if(value!==canonical)upserts.push({entryId,field,value,editedAt:serverTie?existing.editedAt+1:stamp.editedAt});
   if(value||(inputEntries.has(entryId)&&field==='pinned')){
    const e=finalEntries.get(entryId)??{entryId,pinned:false,tagIds:[]};
    if(field==='pinned')e.pinned=value===true;else if(value===true&&!e.tagIds.includes(field.slice(4)))e.tagIds.push(field.slice(4));
@@ -104,6 +139,14 @@ export async function overlayOrganizationWinners(db,viewerId,document,stamp){
  }
  const entries=[...finalEntries.values()].filter(e=>e.pinned||e.tagIds.length>0||inputEntries.has(e.entryId));
  return{document:{tags:document.tags,entries},upserts};
+}
+function validateTagDefinition(edit){
+ const keys=['owner','tag','action','value','editedAt','device','operation'];
+ if(!edit||typeof edit!=='object'||Array.isArray(edit)||Object.keys(edit).length!==keys.length||keys.some(k=>!Object.hasOwn(edit,k)))throw new TypeError('Invalid tag definition edit');
+ identifier(edit.owner);identifier(edit.tag);
+ if(!['createTag','renameTag','deleteTag'].includes(edit.action)||!Number.isSafeInteger(edit.editedAt)||edit.editedAt<0||typeof edit.device!=='string'||typeof edit.operation!=='string'||!STAMP_ID.test(edit.device)||!STAMP_ID.test(edit.operation))throw new TypeError('Invalid tag definition edit');
+ if(edit.action==='deleteTag'){if(edit.value!==null)throw new TypeError('Invalid delete');}
+ else if(typeof edit.value!=='string'||!edit.value||edit.value!==edit.value.trim().replace(/\s+/g,' ')||[...edit.value].length>80||/[\x00-\x1f\x7f]/.test(edit.value))throw new TypeError('Invalid label');
 }
 // Internal service only, not an HTTP route. viewerId must come from a validated
 // session identity, never from body/path. Metadata never grants access and
@@ -176,15 +219,44 @@ export class WorkspaceMetadataStore{
   // racing CAS commits no winner at all. tx_assert rolls the whole batch
   // back if the invariant (marker committed but our winner absent) ever
   // fails; there is no commit-then-compensate.
+  const tagId=kind.kind==='tag'?kind.tagId:null;
+  const growing=value===true&&(kind.kind==='pinned'||kind.kind==='tag');
   for(let attempt=0;attempt<3;attempt++){
-   const recorded=await this.#winner(viewerId,edit.entry,edit.field);
+   // Winner, revision and (for a potentially growing write) the canonical
+   // projection inputs all come from ONE read batch: growth is classified
+   // against exactly the state the CAS below guards, so a concurrent change
+   // between reads cannot smuggle a growing write past the projection
+   // limits. Any concurrent commit bumps the revision and voids the CAS, and
+   // the retry classifies from fresh state.
+   const reads=[
+    this.#db.prepare('SELECT owner_id AS owner,entry_id AS entry,field,value,edited_at AS editedAt,device,operation FROM workspace_metadata_winners WHERE owner_id=?1 AND entry_id=?2 AND field=?3').bind(viewerId,edit.entry,edit.field),
+    this.#db.prepare('SELECT revision FROM personal_organization WHERE viewer_id=?1').bind(viewerId)
+   ];
+   if(growing)reads.push(
+    this.#db.prepare('SELECT tag_id AS id,label FROM personal_tags WHERE viewer_id=?1').bind(viewerId),
+    this.#db.prepare(`SELECT w.entry_id AS entryId,w.field,w.value FROM workspace_metadata_winners w WHERE w.owner_id=?1 AND (w.field='pinned' OR w.field LIKE 'tag/%') AND EXISTS(SELECT 1 FROM entries e WHERE e.entry_id=w.entry_id AND (e.owner_id=?1 OR EXISTS(SELECT 1 FROM entry_readers s WHERE s.entry_id=e.entry_id AND s.recipient_id=?1 AND s.revoked_at IS NULL))) ORDER BY w.entry_id,w.field`).bind(viewerId)
+   );
+   const [winnerRow,org,tagsNow,fieldsNow]=await this.#db.batch(reads);
+   const recorded=winnerRow.results[0]?{...winnerRow.results[0],value:JSON.parse(winnerRow.results[0].value)}:null;
    if(recorded){
     const cmp=stampCompare(stamp,recorded);
     if(cmp<0)return{ok:true,winner:envelope(recorded)};
     if(cmp===0)return JSON.stringify(recorded.value)===JSON.stringify(value)?{ok:true,winner:envelope(recorded)}:{ok:false,status:409,error:'inconsistent_operation'};
    }
-   const org=await this.#db.prepare('SELECT revision FROM personal_organization WHERE viewer_id=?1').bind(viewerId).first();
-   const revision=org?org.revision:0;
+   const revision=org.results[0]?org.results[0].revision:0;
+   // A write that leaves the document unchanged still increments the
+   // revision; at a digit-width boundary that alone can push an exactly
+   // at-cap envelope over, so it is measured with the same before/after rule.
+   const digitGrowth=String(revision+1).length>String(revision).length;
+   const changes=(kind.kind==='pinned'||kind.kind==='tag')&&!(recorded&&recorded.value===value);
+   if(changes||digitGrowth){
+    const rows=fieldsNow?fieldsNow.results.map(r=>({entryId:r.entryId,field:r.field,value:JSON.parse(r.value)})):(await this.#db.batch([this.#db.prepare(`SELECT w.entry_id AS entryId,w.field,w.value FROM workspace_metadata_winners w WHERE w.owner_id=?1 AND (w.field='pinned' OR w.field LIKE 'tag/%') AND EXISTS(SELECT 1 FROM entries e WHERE e.entry_id=w.entry_id AND (e.owner_id=?1 OR EXISTS(SELECT 1 FROM entry_readers s WHERE s.entry_id=e.entry_id AND s.recipient_id=?1 AND s.revoked_at IS NULL))) ORDER BY w.entry_id,w.field`).bind(viewerId)]))[0].results.map(r=>({entryId:r.entryId,field:r.field,value:JSON.parse(r.value)}));
+    const tagRows=tagsNow?tagsNow.results:(await this.#db.batch([this.#db.prepare('SELECT tag_id AS id,label FROM personal_tags WHERE viewer_id=?1').bind(viewerId)]))[0].results;
+    const before=organizationProjection(tagRows,rows);
+    const after=changes?organizationProjection(tagRows,rows,{entryId:edit.entry,field:edit.field,value}):before;
+    const violation=organizationProjectionViolation(after,revision+1,before);
+    if(violation)return{ok:false,status:422,error:violation};
+   }
    const marker=crypto.randomUUID();
    const access=`EXISTS(SELECT 1 FROM entries ge WHERE ge.entry_id=?2 AND (ge.owner_id=?1 OR EXISTS(SELECT 1 FROM entry_readers gs WHERE gs.entry_id=ge.entry_id AND gs.recipient_id=?1 AND gs.revoked_at IS NULL)))`;
    const session=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=json_extract(?10,'$.deviceId') AND d.owner_id=?1 AND d.generation=json_extract(?10,'$.generation') AND s.generation=d.generation AND d.revoked_at IS NULL AND ${MA} AND d.client_kind IN ('web','android') AND d.created_at<=?9 AND d.expires_at>?9 AND json_extract(?10,'$.expiresAt')>?9)`;
@@ -193,10 +265,10 @@ export class WorkspaceMetadataStore{
    // landing between the incarnation read and the batch voids the edit
    // atomically instead of authorizing a stale-incarnation write.
    const expected=`COALESCE((SELECT g.generation FROM recipient_access_generations g WHERE g.entry_id=?2 AND g.recipient_id=?1),0)=?12`;
-   const guard={sql:`EXISTS(SELECT 1 FROM personal_organization po WHERE po.viewer_id=?1 AND po.operation=?11) AND ${access} AND ${session} AND ${expected}`,bind:[now,guardValue,marker,entry.generation]};
+   const guard={sql:`EXISTS(SELECT 1 FROM personal_organization po WHERE po.viewer_id=?1 AND po.operation=?11) AND ${access} AND ${session} AND ${expected} AND (?13 IS NULL OR EXISTS(SELECT 1 FROM personal_tags t WHERE t.viewer_id=?1 AND t.tag_id=?13))`,bind:[now,guardValue,marker,entry.generation,tagId]};
    const statements=[
     this.#db.prepare(`INSERT INTO personal_organization(viewer_id,revision,updated_at) SELECT ?1,0,?2 WHERE ${sessionGuard(3,2)} ON CONFLICT(viewer_id) DO NOTHING`).bind(viewerId,now,guardValue),
-    this.#db.prepare(`UPDATE personal_organization SET revision=revision+1,updated_at=?2,operation=?6 WHERE viewer_id=?1 AND revision=?3 AND ${sessionGuard(4,2)} AND EXISTS(SELECT 1 FROM entries ge WHERE ge.entry_id=?5 AND (ge.owner_id=?1 OR EXISTS(SELECT 1 FROM entry_readers gs WHERE gs.entry_id=ge.entry_id AND gs.recipient_id=?1 AND gs.revoked_at IS NULL))) AND COALESCE((SELECT g.generation FROM recipient_access_generations g WHERE g.entry_id=?5 AND g.recipient_id=?1),0)=?7`).bind(viewerId,now,revision,guardValue,edit.entry,marker,entry.generation),
+    this.#db.prepare(`UPDATE personal_organization SET revision=revision+1,updated_at=?2,operation=?6 WHERE viewer_id=?1 AND revision=?3 AND ${sessionGuard(4,2)} AND EXISTS(SELECT 1 FROM entries ge WHERE ge.entry_id=?5 AND (ge.owner_id=?1 OR EXISTS(SELECT 1 FROM entry_readers gs WHERE gs.entry_id=ge.entry_id AND gs.recipient_id=?1 AND gs.revoked_at IS NULL))) AND COALESCE((SELECT g.generation FROM recipient_access_generations g WHERE g.entry_id=?5 AND g.recipient_id=?1),0)=?7 AND (?8 IS NULL OR EXISTS(SELECT 1 FROM personal_tags t WHERE t.viewer_id=?1 AND t.tag_id=?8))`).bind(viewerId,now,revision,guardValue,edit.entry,marker,entry.generation,tagId),
     upsertStatement(this.#db,record,guard),
     this.#db.prepare(`INSERT INTO tx_assert SELECT CASE WHEN EXISTS(SELECT 1 FROM personal_organization po WHERE po.viewer_id=?1 AND po.operation=?2) AND NOT EXISTS(SELECT 1 FROM workspace_metadata_winners w WHERE w.owner_id=?1 AND w.entry_id=?3 AND w.field=?4 AND w.edited_at=?5 AND w.device=?6 AND w.operation=?7) THEN 0 ELSE 1 END`).bind(viewerId,marker,edit.entry,edit.field,edit.editedAt,edit.device,edit.operation)
    ];
@@ -213,10 +285,74 @@ export class WorkspaceMetadataStore{
   // A lost guard or voided incarnation is 404, not 409.
   const w=await this.#winner(viewerId,edit.entry,edit.field);
   if(w)return{ok:true,winner:envelope(w)};
+  if(tagId!==null&&!(await this.#db.prepare('SELECT 1 AS ok FROM personal_tags WHERE viewer_id=?1 AND tag_id=?2').bind(viewerId,tagId).first()))return{ok:false,status:422,error:'tag_missing'};
   const again=await this.#accessEntry(viewerId,edit.entry);
   const still=again&&(await entryIncarnation(edit.entry,again.created,again.owner===viewerId?null:{viewerId,generation:again.generation}))===edit.incarnation;
   return still?{ok:false,status:409,error:'inconsistent_operation'}:{ok:false,status:404,error:'incarnation_changed'};
  }
+ // Compatible typed sibling of entry field edits. One original-time tag
+ // definition operation per request, applied with the existing CAS and
+ // checked session. An absent, never-created ID cannot mint tombstones.
+ async applyTagDefinition(viewerId,edit,guard){
+  identifier(viewerId);validateTagDefinition(edit);
+  if(edit.owner!==viewerId)return{ok:false,status:400,error:'invalid_edit'};
+  const now=this.#clock(),guardValue=guardJson(guard,viewerId);
+  if(!Number.isSafeInteger(now)||now<0)throw new TypeError('Invalid clock');
+  if(edit.editedAt>now+SKEW_LIMIT_MS)return{ok:false,status:400,error:'clock_skew',serverTime:now};
+  const [revision,tags,tombstones,fields]=await this.#db.batch([
+   this.#db.prepare('SELECT revision FROM personal_organization WHERE viewer_id=?1').bind(viewerId),
+   this.#db.prepare('SELECT tag_id AS tag,label AS value,edited_at AS editedAt,edit_device AS device,edit_operation AS operation FROM personal_tags WHERE viewer_id=?1 LIMIT 101').bind(viewerId),
+   this.#db.prepare('SELECT tag_id AS tag,NULL AS value,edited_at AS editedAt,edit_device AS device,edit_operation AS operation FROM personal_tag_tombstones WHERE viewer_id=?1 AND tag_id=?2').bind(viewerId,edit.tag),
+   this.#db.prepare(`SELECT w.entry_id AS entryId,w.field,w.value FROM workspace_metadata_winners w WHERE w.owner_id=?1 AND (w.field='pinned' OR w.field LIKE 'tag/%') AND EXISTS(SELECT 1 FROM entries e WHERE e.entry_id=w.entry_id AND (e.owner_id=?1 OR EXISTS(SELECT 1 FROM entry_readers s WHERE s.entry_id=e.entry_id AND s.recipient_id=?1 AND s.revoked_at IS NULL))) ORDER BY w.entry_id,w.field`).bind(viewerId)
+  ]);
+  const expected=revision.results[0]?.revision??0;
+  const winner=(candidate,deleted=false)=>({ok:true,winner:{owner:viewerId,tag:edit.tag,value:candidate.value,editedAt:candidate.editedAt,device:candidate.device,operation:candidate.operation,deleted}});
+  if(tombstones.results[0]){
+   const deleted=tombstones.results[0];
+   return stampCompare(edit,deleted)===0&&edit.action!=='deleteTag'?{ok:false,status:409,error:'inconsistent_operation'}:winner(deleted,true);
+  }
+  if(tags.results.length>100)return{ok:false,status:422,error:'tag_limit'};
+  const current=tags.results.find(t=>t.tag===edit.tag);
+  if(!current&&edit.action!=='createTag')return{ok:false,status:404,error:'tag_missing'};
+  if(current){
+   const order=stampCompare(edit,current);
+   if(order===0)return edit.action!=='deleteTag'&&edit.value===current.value?winner(current):{ok:false,status:409,error:'inconsistent_operation'};
+   if(edit.action!=='deleteTag'&&order<0)return winner(current);
+   if(edit.action==='createTag')return{ok:false,status:409,error:'tag_id_conflict'};
+  }
+  if(edit.action!=='deleteTag'){
+   if(!current&&tags.results.length===100)return{ok:false,status:422,error:'tag_limit'};
+   if(tags.results.some(t=>t.tag!==edit.tag&&t.value.toLowerCase()===edit.value.toLowerCase()))return{ok:false,status:422,error:'tag_label_conflict'};
+   // The committed projection must stay within the legacy whole-document
+   // envelope cap, or this account could never complete an ordinary save
+   // (and the app baseline refresh would reject the same projection).
+   // Computed from the same snapshot the CAS below guards, with the
+   // post-write revision: any concurrent change voids the revision and
+   // nothing commits. Deletes shrink, so they stay possible even on an
+   // already oversized legacy account.
+   const fieldRows=fields.results.map(r=>({entryId:r.entryId,field:r.field,value:JSON.parse(r.value)}));
+   const currentTags=tags.results.map(t=>({id:t.tag,label:t.value}));
+   const nextTags=[...currentTags.filter(t=>t.id!==edit.tag),{id:edit.tag,label:edit.value}];
+   const violation=organizationProjectionViolation(organizationProjection(nextTags,fieldRows),expected+1,organizationProjection(currentTags,fieldRows));
+   if(violation)return{ok:false,status:422,error:violation};
+  }
+  const marker=crypto.randomUUID();
+  const ownsMarker=n=>`EXISTS(SELECT 1 FROM personal_organization po WHERE po.viewer_id=?1 AND po.operation=?${n})`;
+  const statements=[
+   this.#db.prepare(`INSERT INTO personal_organization(viewer_id,revision,updated_at) SELECT ?1,0,?2 WHERE ${sessionGuard(3,2)} ON CONFLICT(viewer_id) DO NOTHING`).bind(viewerId,now,guardValue),
+   this.#db.prepare(`UPDATE personal_organization SET revision=revision+1,updated_at=?2,operation=?4 WHERE viewer_id=?1 AND revision=?3 AND ${sessionGuard(5,2)}`).bind(viewerId,now,expected,marker,guardValue)
+  ];
+  if(edit.action==='deleteTag'){
+   statements.push(this.#db.prepare(`INSERT INTO personal_tag_tombstones(viewer_id,tag_id,edited_at,edit_device,edit_operation) SELECT ?1,?2,?3,?4,?5 WHERE ${ownsMarker(6)}`).bind(viewerId,edit.tag,edit.editedAt,edit.device,edit.operation,marker));
+   statements.push(this.#db.prepare(`DELETE FROM personal_tags WHERE viewer_id=?1 AND tag_id=?2 AND ${ownsMarker(3)}`).bind(viewerId,edit.tag,marker));
+  }else{
+   statements.push(this.#db.prepare(`INSERT INTO personal_tags(viewer_id,tag_id,label,edited_at,edit_device,edit_operation) SELECT ?1,?2,?3,?4,?5,?6 WHERE ${ownsMarker(7)} ON CONFLICT(viewer_id,tag_id) DO UPDATE SET label=excluded.label,edited_at=excluded.edited_at,edit_device=excluded.edit_device,edit_operation=excluded.edit_operation`).bind(viewerId,edit.tag,edit.value,edit.editedAt,edit.device,edit.operation,marker));
+  }
+  const result=await this.#db.batch(statements);
+  if(result[1].meta.changes<1)return{ok:false,status:409,error:'organization_changed'};
+  return winner(edit,edit.action==='deleteTag');
+ }
+
  // Authenticated bootstrap: current incarnations, per-field winners and tag
  // definitions, with a revision derived from that CONTENT (never a fetch
  // counter) so parked client operations re-arm only on real change.

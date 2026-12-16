@@ -39,7 +39,7 @@ export function createPersonalOrganizationHttp({db,sessions,organization,clock=D
     const current=await auth.authenticate(request);if(!current||current.ownerId!==viewer.ownerId||current.deviceId!==viewer.deviceId||current.generation!==viewer.generation)return reply({error:'unauthorized'},401);
     phase=copy?'copy':'replace';
     if(copy){fields(body,['entryId','receiptId','createdAt']);result=await organization.recordSuccessfulCopy(viewer.ownerId,body,current);}
-    else{fields(body,['revision','document']);result=await organization.replace(viewer.ownerId,body.revision,body.document,current);if(!result.ok)return reply({error:'conflict'},409);}
+    else{fields(body,['revision','document']);result=await organization.replace(viewer.ownerId,body.revision,body.document,current);if(!result.ok)return reply({error:result.error??'conflict'},result.status??409);}
    }
    const current=await auth.authenticate(request);if(!current||current.ownerId!==viewer.ownerId||current.deviceId!==viewer.deviceId||current.generation!==viewer.generation)return reply({error:'unauthorized'},401);
    return reply(result);

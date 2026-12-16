@@ -214,13 +214,15 @@ test('an adjacent stale organization PUT writes neither document nor winners',as
  const {db,organization}=setup();
  const first=await organization.replace('viewer',0,{tags:[{id:'t1',label:'Work'}],entries:[{entryId:'e1',pinned:false,tagIds:[]}]});
  assert.equal(first.ok,true);
- assert.equal(db.sqlite.prepare(`SELECT value FROM workspace_metadata_winners WHERE owner_id='viewer' AND entry_id='e1' AND field='pinned'`).get().value,'false');
+ // An unchanged preference is not restamped and records no winner row at all.
+ const rowCount=()=>db.sqlite.prepare(`SELECT count(*) AS n FROM workspace_metadata_winners WHERE owner_id='viewer' AND entry_id='e1' AND field='pinned'`).get().n;
+ assert.equal(rowCount(),0);
  // Adjacent stale CAS: expected revision exactly one behind the committed one.
  // The rejected CAS must commit neither the document nor any winner value,
  // and no reader can observe a poisoned winner at any point (single batch).
  const stale=await organization.replace('viewer',0,{tags:[{id:'t1',label:'Work'}],entries:[{entryId:'e1',pinned:true,tagIds:[]}]});
  assert.equal(stale.ok,false);
- assert.equal(db.sqlite.prepare(`SELECT value FROM workspace_metadata_winners WHERE owner_id='viewer' AND entry_id='e1' AND field='pinned'`).get().value,'false');
+ assert.equal(rowCount(),0);
  assert.equal((await organization.read('viewer')).entries.find(e=>e.entryId==='e1')?.pinned??false,false);
  assert.equal(db.sqlite.prepare('SELECT revision FROM personal_organization').get().revision,1);
  db.sqlite.close();

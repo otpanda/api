@@ -1,6 +1,6 @@
 import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
-import {overlayOrganizationWinners,serverStamp,NEWER} from './workspace-metadata.js';
-const MAX_BYTES = 131072;
+import {overlayOrganizationWinners,serverStamp,stampCompare,NEWER,ORGANIZATION_MAX_BYTES,organizationProjectionViolation} from './workspace-metadata.js';
+const MAX_BYTES = ORGANIZATION_MAX_BYTES;
 function identifier(v) { if(typeof v!=='string'||!v.trim()||v.length>256||/[\x00-\x1f\x7f]/.test(v))throw new TypeError('Invalid organization identifier'); return v; }
 function exact(v,keys) { if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).length!==keys.length||keys.some(k=>!Object.hasOwn(v,k)))throw new TypeError('Invalid organization document'); }
 function validate(document) {
@@ -60,16 +60,42 @@ export class PersonalOrganizationStore {
   const guardValue=guardJson(guard,viewerId);
   const now=this.#clock();if(!Number.isSafeInteger(now)||now<0)throw new TypeError('Invalid clock');
   // Legacy online writer compatibility: newer recorded per-field winners are
-  // overlaid onto the incoming document, and every field the PUT writes is
-  // recorded with the server stamp in the same transaction, so a delayed
-  // offline arrival never receives a fresh timestamp and a newer recorded
-  // edit is never silently overwritten. Re-validate the merged document.
+  // overlaid onto the incoming document, and every preference the PUT
+  // actually changes is recorded with the server stamp in the same
+  // transaction, so a delayed offline arrival never receives a fresh
+  // timestamp, an unchanged echo is never redated, and a newer recorded edit
+  // is never silently overwritten. Re-validate the merged document.
   const stamp=serverStamp(now);
   const valid=validate(input);
-  const overlay=await overlayOrganizationWinners(this.#db,viewerId,valid,stamp);
+  // Online PUT keeps its existing revision contract. A label edit records a
+  // stamp in the same commit; unrelated pin/membership writes do not restamp
+  // unchanged definitions. A future-stamped winner is not overwritten.
+  const priorTags=await this.#db.prepare('SELECT tag_id AS id,label,edited_at AS editedAt,edit_device AS device,edit_operation AS operation FROM personal_tags WHERE viewer_id=?1').bind(viewerId).all();
+  const previous=new Map(priorTags.results.map(t=>[t.id,t]));
+  const stampedTags=valid.tags.map(tag=>{
+   const prior=previous.get(tag.id);
+   if(!prior)return{...tag,...stamp};
+   if(prior.label===tag.label)return prior;
+   if(prior.device==='server'&&prior.editedAt>=now)return{...tag,...stamp,editedAt:prior.editedAt+1};
+   return stampCompare(prior,stamp)>0?prior:{...tag,...stamp};
+  });
+  const tags=stampedTags.map(({id,label})=>({id,label}));
+  // The PUT body alone validated, but a newer queued definition winner kept
+  // above can collide with a label the body gives another tag. The merged
+  // projection must stay one-label-per-tag: reject typed, commit nothing, so
+  // the client refreshes winners instead of corrupting the projection.
+  const seen=new Set();
+  for(const t of tags){const key=t.label.toLowerCase();if(seen.has(key))return{ok:false,status:409,error:'tag_label_conflict'};seen.add(key);}
+  const overlay=await overlayOrganizationWinners(this.#db,viewerId,{...valid,tags},stamp);
   const final=validate(overlay.document);
+  // The merged OUTPUT, not only the client's input, must fit the legacy
+  // envelope at the post-write revision: overlaying a newer recorded field or
+  // a longer revision digit must never strand the account past the cap. A
+  // genuinely reducing save stays available so an oversized account recovers.
+  const violation=organizationProjectionViolation(final,expectedRevision+1,await this.read(viewerId).then(r=>({tags:r.tags,entries:r.entries})));
+  if(violation)return{ok:false,status:422,error:violation};
   const marker=`EXISTS(SELECT 1 FROM personal_organization po WHERE po.viewer_id=?1 AND po.operation=?2)`;
-  const tagsJson=JSON.stringify(valid.tags),upsertsJson=JSON.stringify(overlay.upserts);
+  const tagsJson=JSON.stringify(stampedTags),upsertsJson=JSON.stringify(overlay.upserts);
   // Few statements on purpose: tags and per-field rows are written set-based,
   // so a save costs a fixed handful of queries however many pins or tags there are.
   const result=await this.#db.batch([
@@ -77,10 +103,12 @@ export class PersonalOrganizationStore {
    // The CAS stamps a UNIQUE operation marker. Every write below tests that
    // exact marker inside the same batch, so a stale, rejected or racing CAS
    // commits nothing at all (no revision probe, no commit-then-compensate).
-   this.#db.prepare(`UPDATE personal_organization SET revision=revision+1,updated_at=?3,operation=?6 WHERE viewer_id=?1 AND revision=?4 AND ${sessionGuard(5,3)} AND NOT EXISTS(SELECT 1 FROM json_each(?2,'$.entries') p WHERE NOT ${ACCESS})`).bind(viewerId,JSON.stringify(final),now,expectedRevision,guardValue,stamp.operation),
-   // Tags the save no longer lists are deleted (a trigger removes their memberships), the rest are inserted or renamed.
+   this.#db.prepare(`UPDATE personal_organization SET revision=revision+1,updated_at=?3,operation=?6 WHERE viewer_id=?1 AND revision=?4 AND ${sessionGuard(5,3)} AND NOT EXISTS(SELECT 1 FROM json_each(?2,'$.entries') p WHERE NOT ${ACCESS}) AND NOT EXISTS(SELECT 1 FROM json_each(?7) t JOIN personal_tag_tombstones x ON x.viewer_id=?1 AND x.tag_id=t.value->>'$.id')`).bind(viewerId,JSON.stringify(final),now,expectedRevision,guardValue,stamp.operation,tagsJson),
+   // Whole-document removal remains an explicit deletion: the tombstone and
+   // existing tag-membership cascade are guarded by this same transaction.
+   this.#db.prepare(`INSERT INTO personal_tag_tombstones(viewer_id,tag_id,edited_at,edit_device,edit_operation) SELECT viewer_id,tag_id,?4,'server',?2 FROM personal_tags WHERE viewer_id=?1 AND ${marker} AND NOT EXISTS(SELECT 1 FROM json_each(?3) t WHERE t.value->>'$.id'=personal_tags.tag_id) ON CONFLICT(viewer_id,tag_id) DO NOTHING`).bind(viewerId,stamp.operation,tagsJson,now),
    this.#db.prepare(`DELETE FROM personal_tags WHERE viewer_id=?1 AND ${marker} AND NOT EXISTS(SELECT 1 FROM json_each(?3) t WHERE t.value->>'$.id'=personal_tags.tag_id)`).bind(viewerId,stamp.operation,tagsJson),
-   this.#db.prepare(`INSERT INTO personal_tags(viewer_id,tag_id,label) SELECT ?1,t.value->>'$.id',t.value->>'$.label' FROM json_each(?3) t WHERE ${marker} ON CONFLICT(viewer_id,tag_id) DO UPDATE SET label=excluded.label`).bind(viewerId,stamp.operation,tagsJson),
+   this.#db.prepare(`INSERT INTO personal_tags(viewer_id,tag_id,label,edited_at,edit_device,edit_operation) SELECT ?1,t.value->>'$.id',t.value->>'$.label',t.value->>'$.editedAt',t.value->>'$.device',t.value->>'$.operation' FROM json_each(?3) t WHERE ${marker} ON CONFLICT(viewer_id,tag_id) DO UPDATE SET label=excluded.label,edited_at=excluded.edited_at,edit_device=excluded.edit_device,edit_operation=excluded.edit_operation`).bind(viewerId,stamp.operation,tagsJson),
    // Per-field rows. The entry must still exist, which is the foreign key that failed in production (#401).
    this.#db.prepare(`INSERT INTO workspace_metadata_winners(owner_id,entry_id,field,value,edited_at,device,operation,recorded_at) SELECT ?1,u.value->>'$.entryId',u.value->>'$.field',CASE WHEN u.value->>'$.value' IN (1,'1','true') THEN 'true' ELSE 'false' END,u.value->>'$.editedAt',?4,?2,?5 FROM json_each(?3) u WHERE ${marker} AND EXISTS(SELECT 1 FROM entries ex WHERE ex.entry_id=u.value->>'$.entryId') ON CONFLICT(owner_id,entry_id,field) DO UPDATE SET value=excluded.value,edited_at=excluded.edited_at,device=excluded.device,operation=excluded.operation,recorded_at=excluded.recorded_at WHERE ${marker} AND ${NEWER}`).bind(viewerId,stamp.operation,upsertsJson,stamp.device,now)
   ]);
