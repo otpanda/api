@@ -174,3 +174,21 @@ test('bounded bootstrap: exactly 5000 complete, 5001 typed entries refusal, 1000
   assert.deepEqual(await wover.json(),{error:'workspace_snapshot_too_large',bound:'winners',limit:100000});
  }finally{await proxy.dispose?.();}
 });
+
+test('mounted Android tag definition replay uses original stamp and tombstones',async()=>{
+ const {proxy,db}=await d1(),worker=createAuthOnlyWorker(),e=env(db),ctx={waitUntil(){}};
+ try{
+  const owner=await account(db,'tag-fixture@example.com','android');
+  const now=Date.now();
+  const post=(edit)=>worker.fetch(req('/v1/manage/workspace/metadata',{method:'POST',headers:{Authorization:'Bearer '+owner.access,'Content-Type':'application/json'},body:JSON.stringify({tagEdits:[edit]}),origin:null}),e,ctx);
+  const base={owner:owner.ownerId,tag:'fixture-tag',action:'createTag',value:'Fixture locally created',editedAt:now-2,device:'devA',operation:'create'};
+  const created=await post(base);
+  assert.equal(created.status,200);
+  assert.deepEqual((await created.json()).tagWinners[0],{owner:owner.ownerId,tag:base.tag,value:base.value,editedAt:base.editedAt,device:base.device,operation:base.operation,deleted:false});
+  const newer=await post({...base,action:'renameTag',value:'New label',editedAt:now,operation:'rename'});assert.equal(newer.status,200);
+  const removed=await post({...base,action:'deleteTag',value:null,editedAt:now-20,operation:'remove'});assert.equal(removed.status,200);assert.equal((await removed.json()).tagWinners[0].deleted,true);
+  const late=await post({...base,action:'renameTag',value:'Late',editedAt:now+20,operation:'late'});assert.equal(late.status,200);assert.equal((await late.json()).tagWinners[0].deleted,true);
+  await db.prepare('UPDATE device_sessions SET revoked_at=? WHERE device_id=?').bind(Date.now(),owner.deviceId).run();
+  assert.equal((await post({...base,tag:'after-revocation'})).status,401);
+ }finally{await proxy.dispose();}
+});

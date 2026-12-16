@@ -39,13 +39,15 @@ export function createWorkspaceMetadataHttp({db,sessions,store,clock=Date.now,na
   const reader=request.body.getReader(),parts=[];let size=0;
   try{for(;;){const p=await reader.read();if(p.done)break;size+=p.value.byteLength;if(size>4096){await reader.cancel();return reply({error:'request_too_large'},413);}parts.push(p.value);}}catch{return reply({error:'invalid_request'},400);}
   let body;try{const bytes=new Uint8Array(size);let i=0;for(const p of parts){bytes.set(p,i);i+=p.byteLength;}body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return reply({error:'invalid_request'},400);}
-  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).join()!=='edits'||!Array.isArray(body.edits)||body.edits.length!==1)return reply({error:'invalid_edit'},400);
+  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==1)return reply({error:'invalid_edit'},400);
+  const kind=Object.keys(body)[0];
+  if(!['edits','tagEdits'].includes(kind)||!Array.isArray(body[kind])||body[kind].length!==1)return reply({error:'invalid_edit'},400);
   const current=await auth.authenticate(request);if(!current||current.ownerId!==viewer.ownerId||current.deviceId!==viewer.deviceId||current.generation!==viewer.generation)return reply({error:'session_required'},401);
   try{
-   const result=await store.applyEdit(viewer.ownerId,body.edits[0],current);
+   const result=kind==='tagEdits'?await store.applyTagDefinition(viewer.ownerId,body.tagEdits[0],current):await store.applyEdit(viewer.ownerId,body.edits[0],current);
    if(!result.ok)return reply({error:result.error,...(result.serverTime===undefined?{}:{serverTime:result.serverTime})},result.status);
    const after=await auth.authenticate(request);if(!after||after.ownerId!==viewer.ownerId||after.deviceId!==viewer.deviceId||after.generation!==viewer.generation)return reply({error:'session_required'},401);
-   return reply({winners:[result.winner]});
+   return kind==='tagEdits'?reply({tagWinners:[result.winner]}):reply({winners:[result.winner]});
   }catch(error){if(error instanceof TypeError||error instanceof SyntaxError)return reply({error:'invalid_edit'},400);throw error;}
  }};
 }
