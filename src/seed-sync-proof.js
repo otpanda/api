@@ -28,3 +28,19 @@ export async function verifySeedSyncProof({jwk,purpose,challenge,signature,now=D
   return await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},await importDevicePublicKey(jwk),bytes,seedSyncProofMessage(purpose,challenge));
  }catch{return false;}
 }
+
+// Offline Settings OFF is an immutable notice for one enrollment, not an
+// online challenge or a session credential. Replaying it may only acknowledge
+// retirement of that same unique key; it can never sign any other purpose.
+export function seedSyncDisableNoticeMessage({ownerId,keyId,installId,generation}){
+ if(!id(ownerId)||typeof keyId!=='string'||!/^[0-9a-f]{32}$/.test(keyId)||!FIELD.installId(installId)||!nat(generation))throw new TypeError('Exact enrollment required');
+ return new TextEncoder().encode(JSON.stringify(['otpanda-seed-sync-disable-v1',ownerId,keyId,installId,generation]));
+}
+export async function verifySeedSyncDisableNotice({jwk,notice,signature}){
+ try{
+  if(typeof signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(signature))return false;
+  const bytes=Uint8Array.from(atob(signature.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));
+  if(bytes.length!==64||base64urlEncode(bytes)!==signature)return false;
+  return await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},await importDevicePublicKey(jwk),bytes,seedSyncDisableNoticeMessage(notice));
+ }catch{return false;}
+}

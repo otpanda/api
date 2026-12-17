@@ -5,7 +5,7 @@ import {database} from './sqlite-helper.js';
 import {SeedCipher} from '../src/seed-cipher.js';
 import {TotpSeedStore} from '../src/totp-seeds.js';
 import {SeedSync,MAX_BATCH,seedSyncEnrollAction,entriesDigest} from '../src/seed-sync.js';
-import {seedSyncProofMessage,verifySeedSyncProof,PURPOSE_FIELDS} from '../src/seed-sync-proof.js';
+import {seedSyncProofMessage,verifySeedSyncProof,seedSyncDisableNoticeMessage,PURPOSE_FIELDS} from '../src/seed-sync-proof.js';
 import {sealBatch,openSealed,sealAad,importClientEphemeral,sha256Hex} from '../src/seed-sync-seal.js';
 import {createSeedSyncHttp} from '../src/seed-sync-http.js';
 import {base64urlEncode,base64urlDecode} from '../src/tokens.js';
@@ -270,6 +270,65 @@ test('http revoke-begin/finish and list routes: exact keys, android session, no 
   const c=await (await post('revoke-begin',{keyId})).json();assert.ok(c.token);
   assert.equal((await post('revoke-finish',{token:c.token,signature:await f.sign('seed-sync-revoke',c.challenge)})).status,200);
   assert.equal(f.sq.prepare('SELECT revoked_reason r FROM seed_sync_keys').get().r,'disabled');
+ }finally{f.close();}});
+test('queued OFF is signed by and scoped to one enrollment; exact retries only acknowledge',async()=>{
+ const f=await fixture();try{
+  const {keyId}=await f.enroll();
+  const sign=async (tuple,k=f.kp)=>base64urlEncode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},k.privateKey,seedSyncDisableNoticeMessage(tuple))));
+  const tuple={ownerId:f.user.ownerId,keyId,installId:INSTALL,generation:0};
+  const body={keyId,installId:INSTALL,generation:0,signature:await sign(tuple)};
+  const kp2=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+  const other=await f.enroll(kp2,await pubJwk(kp2.publicKey),'o'.repeat(22));
+  const row=id=>f.sq.prepare('SELECT revoked_reason r FROM seed_sync_keys WHERE key_id=?').get(id).r;
+  const report=fields=>f.svc.reportDisabled({user:{...f.user,expiresAt:NOW+60000},...body,...fields});
+  assert.equal(await report({installId:'o'.repeat(22)}),undefined);
+  assert.equal(await report({keyId:other.keyId}),undefined);
+  assert.equal(await report({generation:1}),undefined);
+  assert.equal(await report({signature:await sign(tuple,kp2)}),undefined);
+  assert.equal(await report({signature:await sign({...tuple,ownerId:'wrong'})}),undefined);
+  assert.equal(row(keyId),null);assert.equal(row(other.keyId),null);
+  // A live authenticated requester and the correct signature are both required.
+  const sessions={authenticate:async()=>({...f.user,clientKind:'android',expiresAt:9999999999999})};
+  const on=createSeedSyncHttp({db:f.db,sessions,service:f.svc,clock:()=>NOW});
+  const post=(body,headers={Authorization:'Bearer a'})=>on.fetch(new Request(API+'/v1/manage/seed-sync/report-disabled',{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)}),{clientAddress:'notice-test'});
+  assert.equal((await post(body,{})).status,401);
+  assert.equal((await post({...body,reason:'remote'})).status,400);
+  assert.equal((await post(body,{Authorization:'Bearer a',Origin:'https://otpanda.github.io'})).status,403);
+  const echo={state:'retired',keyId,installId:INSTALL,generation:0};
+  assert.deepEqual(await (await post(body)).json(),echo);
+  assert.equal(row(keyId),'disabled');assert.equal(row(other.keyId),null);
+  f.setNow(NOW+86400000);
+  const kp3=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+  const newer=await f.enroll(kp3,await pubJwk(kp3.publicKey));
+  assert.deepEqual(await (await post(body)).json(),echo);
+  assert.equal(row(newer.keyId),null);assert.equal(row(other.keyId),null);
+  assert.equal(f.sq.prepare("SELECT count(*) n FROM seed_sync_events WHERE kind='revoked' AND key_id=?").get(keyId).n,1);
+ }finally{f.close();}});
+
+test('queued OFF must recheck the Android session at its guarded write',async()=>{
+ const f=await fixture();try{
+  const {keyId}=await f.enroll();
+  const tuple={ownerId:f.user.ownerId,keyId,installId:INSTALL,generation:0};
+  const signature=base64urlEncode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},f.kp.privateKey,seedSyncDisableNoticeMessage(tuple))));
+  const prepare=f.db.prepare.bind(f.db);let cut=false;
+  f.db.prepare=sql=>{if(!cut&&sql.startsWith('UPDATE seed_sync_keys SET revoked_at')){cut=true;f.sq.exec('UPDATE device_sessions SET revoked_at=1');}return prepare(sql);};
+  assert.equal(await f.svc.reportDisabled({user:{...f.user,expiresAt:NOW+60000},keyId,installId:INSTALL,generation:0,signature}),undefined);
+  assert.equal(cut,true);
+  assert.equal(f.sq.prepare('SELECT revoked_at FROM seed_sync_keys WHERE key_id=?').get(keyId).revoked_at,null);
+ }finally{f.close();}});
+test('queued OFF refuses a bearer that expires before the post-verification write',async()=>{
+ const f=await fixture();try{
+  const {keyId}=await f.enroll();
+  const tuple={ownerId:f.user.ownerId,keyId,installId:INSTALL,generation:0};
+  const signature=base64urlEncode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},f.kp.privateKey,seedSyncDisableNoticeMessage(tuple))));
+  const prepare=f.db.prepare.bind(f.db);let cut=false;
+  f.db.prepare=sql=>{if(!cut&&sql.startsWith('SELECT public_jwk FROM seed_sync_keys')){cut=true;f.setNow(NOW+1);}return prepare(sql);};
+  const sessions={authenticate:async()=>({...f.user,clientKind:'android',expiresAt:NOW+1})};
+  const on=createSeedSyncHttp({db:f.db,sessions,service:f.svc,clock:()=>NOW});
+  const request=new Request(API+'/v1/manage/seed-sync/report-disabled',{method:'POST',headers:{Authorization:'Bearer a','Content-Type':'application/json'},body:JSON.stringify({keyId,installId:INSTALL,generation:0,signature})});
+  assert.equal((await on.fetch(request,{clientAddress:'notice-expiry-test'})).status,409);
+  assert.equal(cut,true);
+  assert.equal(f.sq.prepare('SELECT revoked_at FROM seed_sync_keys WHERE key_id=?').get(keyId).revoked_at,null);
  }finally{f.close();}});
 test('a session revoked between claim and link gets nothing and the key is not linked to the dead session',async()=>{
  const f=await fixture();try{
