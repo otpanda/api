@@ -5,7 +5,7 @@ import {json,takeRateLimit,hashText} from './sessions.js';
 import {createDeviceSessionAuth} from './device-session-auth.js';
 import {seedSyncEnrollAction,seedSyncEnrollBinding} from './seed-sync.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',NS={'Cache-Control':'no-store'},BASE='/v1/manage/seed-sync/';
-const KEYS={'stepup-begin':['installId','keyId','publicJwk'],'enroll-begin':['installId','keyId','publicJwk','response','token'],'enroll-finish':['signature','token'],'enroll-grant-begin':['grant','installId','keyId','publicJwk','secret'],'link-grant':['grant','keyId','secret'],'snapshot-begin':['epoch','keyId'],'snapshot-finish':['signature','token'],'batch-begin':['entries','ephemeralKey','epoch','keyId'],'batch-finish':['signature','token'],'status-begin':['keyId'],'status-finish':['signature','token'],'revoke-begin':['keyId'],'revoke-finish':['signature','token'],list:[],context:[]};
+const KEYS={'stepup-begin':['installId','keyId','publicJwk'],'enroll-begin':['installId','keyId','publicJwk','response','token'],'enroll-finish':['signature','token'],'enroll-grant-begin':['grant','installId','keyId','publicJwk','secret'],'link-grant':['grant','keyId','secret'],'snapshot-begin':['epoch','keyId'],'snapshot-finish':['signature','token'],'batch-begin':['entries','ephemeralKey','epoch','keyId'],'batch-finish':['signature','token'],'status-begin':['keyId'],'status-finish':['signature','token'],'revoke-begin':['keyId'],'revoke-finish':['signature','token'],'report-disabled':['generation','installId','keyId','signature'],list:[],context:[]};
 const MAX_BYTES={'enroll-begin':16384};
 export function createSeedSyncHttp({db,sessions,service,passkeys,clock=Date.now}={}){
  const auth=createDeviceSessionAuth({sessions,native:true});
@@ -27,7 +27,7 @@ export function createSeedSyncHttp({db,sessions,service,passkeys,clock=Date.now}
    let b;try{b=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return json({error:'invalid_request'},400,NS);}
    if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).sort().join(',')!==KEYS[op].join(','))return json({error:'invalid_request'},400,NS);
    const s=v=>typeof v==='string'&&v.length<=512,obj=v=>v&&typeof v==='object'&&!Array.isArray(v);
-   const shape={secret:s,grant:s,installId:s,token:s,signature:s,keyId:s,reason:s,ephemeralKey:s,publicJwk:obj,response:obj,entries:Array.isArray,epoch:Number.isSafeInteger};
+   const shape={secret:s,grant:s,installId:s,token:s,signature:s,keyId:s,reason:s,ephemeralKey:s,publicJwk:obj,response:obj,entries:Array.isArray,epoch:Number.isSafeInteger,generation:Number.isSafeInteger};
    if(!Object.entries(b).every(([k,v])=>shape[k](v)))return json({error:'invalid_request'},400,NS);
    let result;
    if(op==='status-begin'){const c=await service.statusBegin({keyId:b.keyId});return json(c,200,NS);}
@@ -52,10 +52,11 @@ export function createSeedSyncHttp({db,sessions,service,passkeys,clock=Date.now}
    else if(op==='batch-begin')result=await service.batchBegin({user,keyId:b.keyId,epoch:b.epoch,ephemeralKey:b.ephemeralKey,entries:b.entries});
    else if(op==='revoke-begin')result=await service.revokeBegin({user,keyId:b.keyId});
    else if(op==='revoke-finish')result=await service.revokeFinish({user,token:b.token,signature:b.signature});
+   else if(op==='report-disabled')result=await service.reportDisabled({user,...b});
    else if(op==='list')result=await service.listKeys({user});
    else result=await service.batchFinish({user,token:b.token,signature:b.signature});
    // A finish linearizes at its guarded commit; others require the session to still be live after the work.
-   if(!op.endsWith('finish')&&!await auth.authenticate(request))return json({error:'unauthorized'},401,NS);
+   if(op!=='report-disabled'&&!op.endsWith('finish')&&!await auth.authenticate(request))return json({error:'unauthorized'},401,NS);
    if(result?.error)return json({error:result.error},409,NS);
    return result?json(result,200,NS):json({error:'unavailable'},409,NS);
   }catch{return json({error:'unavailable'},503,NS);}

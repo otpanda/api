@@ -6,7 +6,7 @@ import {hashText,takeRateLimit} from './sessions.js';
 import {generateAccessToken,parseAccessToken,digestSecret,digestToHex,base64urlEncode,base64urlDecode} from './tokens.js';
 import {importDevicePublicKey} from './device-key-proof.js';
 import {secretHash} from './seed-sync-signin.js';
-import {verifySeedSyncProof,PROOF_TTL} from './seed-sync-proof.js';
+import {verifySeedSyncProof,verifySeedSyncDisableNotice,PROOF_TTL} from './seed-sync-proof.js';
 import {importClientEphemeral,sealBatch,sha256Hex} from './seed-sync-seal.js';
 import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
 export const MAX_BATCH=3,SNAPSHOT_CAP=1000,TOMBSTONE_LIMIT=200,TOMBSTONE_RETENTION=30*86400000,MAX_ACTIVE_KEYS=20,MAX_KEY_CHALLENGES=8,KEY_PULLS_PER_MINUTE=12,MAX_ENROLL_CHALLENGES=32;
@@ -270,6 +270,26 @@ export class SeedSync {
    const r=await this.db.prepare('UPDATE seed_sync_keys SET revoked_at=?1,revoked_reason=\'disabled\' WHERE key_id=?2 AND owner_id=?3 AND revoked_at IS NULL').bind(this.now(),f.row.key_id,user.ownerId).run();
    if(r.meta.changes>=1)await this.#event(user.ownerId,f.row.key_id,'revoked','disabled');
    return {revoked:true};
+  }catch{return;}
+ }
+ // The caller needs a live Android session for the same owner, but cannot
+ // select authority through it: the old enrollment's key must have signed
+ // this exact immutable tuple before it was erased locally.
+ async reportDisabled({user,keyId,installId,generation,signature}){
+  try{
+   if(!keyIdOk(keyId)||!installOk(installId)||!epochOk(generation))return;
+   const row=await this.db.prepare('SELECT public_jwk FROM seed_sync_keys WHERE key_id=?1 AND owner_id=?2 AND install_id=?3 AND generation=?4').bind(keyId,user.ownerId,installId,generation).first();
+   if(!row||!await verifySeedSyncDisableNotice({jwk:JSON.parse(row.public_jwk),notice:{ownerId:user.ownerId,keyId,installId,generation},signature}))return;
+   const now=this.now(),guard=`key_id=?2 AND owner_id=?3 AND install_id=?4 AND generation=?5 AND public_jwk=?6 AND ${SESSION('?7','?3','?8','?1')}`;
+   const args=[now,keyId,user.ownerId,installId,generation,row.public_jwk,user.deviceId,user.generation];
+   const [updated,confirmed]=await this.db.batch([
+    this.db.prepare(`UPDATE seed_sync_keys SET revoked_at=?1,revoked_reason='disabled' WHERE ${guard} AND revoked_at IS NULL`).bind(...args),
+    this.db.prepare(`SELECT key_id, install_id, generation FROM seed_sync_keys WHERE ${guard} AND revoked_at IS NOT NULL`).bind(...args),
+   ]);
+   const retired=confirmed.results?.[0];
+   if(!retired)return;
+   if(updated.meta.changes===1)await this.#event(user.ownerId,keyId,'revoked','disabled');
+   return {state:'retired',keyId:retired.key_id,installId:retired.install_id,generation:retired.generation};
   }catch{return;}
  }
  async listKeys({user}){
