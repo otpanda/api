@@ -277,11 +277,11 @@ export class SeedSync {
  // this exact immutable tuple before it was erased locally.
  async reportDisabled({user,keyId,installId,generation,signature}){
   try{
-   if(!keyIdOk(keyId)||!installOk(installId)||!epochOk(generation))return;
+   if(!keyIdOk(keyId)||!installOk(installId)||!epochOk(generation)||!Number.isSafeInteger(user.expiresAt))return;
    const row=await this.db.prepare('SELECT public_jwk FROM seed_sync_keys WHERE key_id=?1 AND owner_id=?2 AND install_id=?3 AND generation=?4').bind(keyId,user.ownerId,installId,generation).first();
    if(!row||!await verifySeedSyncDisableNotice({jwk:JSON.parse(row.public_jwk),notice:{ownerId:user.ownerId,keyId,installId,generation},signature}))return;
-   const now=this.now(),guard=`key_id=?2 AND owner_id=?3 AND install_id=?4 AND generation=?5 AND public_jwk=?6 AND ${SESSION('?7','?3','?8','?1')}`;
-   const args=[now,keyId,user.ownerId,installId,generation,row.public_jwk,user.deviceId,user.generation];
+   const now=this.now(),guard=`key_id=?2 AND owner_id=?3 AND install_id=?4 AND generation=?5 AND public_jwk=?6 AND ?9>?1 AND ${SESSION('?7','?3','?8','?1')}`;
+   const args=[now,keyId,user.ownerId,installId,generation,row.public_jwk,user.deviceId,user.generation,user.expiresAt];
    const [updated,confirmed]=await this.db.batch([
     this.db.prepare(`UPDATE seed_sync_keys SET revoked_at=?1,revoked_reason='disabled' WHERE ${guard} AND revoked_at IS NULL`).bind(...args),
     this.db.prepare(`SELECT key_id, install_id, generation FROM seed_sync_keys WHERE ${guard} AND revoked_at IS NOT NULL`).bind(...args),

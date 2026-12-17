@@ -280,7 +280,7 @@ test('queued OFF is signed by and scoped to one enrollment; exact retries only a
   const kp2=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
   const other=await f.enroll(kp2,await pubJwk(kp2.publicKey),'o'.repeat(22));
   const row=id=>f.sq.prepare('SELECT revoked_reason r FROM seed_sync_keys WHERE key_id=?').get(id).r;
-  const report=fields=>f.svc.reportDisabled({user:f.user,...body,...fields});
+  const report=fields=>f.svc.reportDisabled({user:{...f.user,expiresAt:NOW+60000},...body,...fields});
   assert.equal(await report({installId:'o'.repeat(22)}),undefined);
   assert.equal(await report({keyId:other.keyId}),undefined);
   assert.equal(await report({generation:1}),undefined);
@@ -312,7 +312,21 @@ test('queued OFF must recheck the Android session at its guarded write',async()=
   const signature=base64urlEncode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},f.kp.privateKey,seedSyncDisableNoticeMessage(tuple))));
   const prepare=f.db.prepare.bind(f.db);let cut=false;
   f.db.prepare=sql=>{if(!cut&&sql.startsWith('UPDATE seed_sync_keys SET revoked_at')){cut=true;f.sq.exec('UPDATE device_sessions SET revoked_at=1');}return prepare(sql);};
-  assert.equal(await f.svc.reportDisabled({user:f.user,keyId,installId:INSTALL,generation:0,signature}),undefined);
+  assert.equal(await f.svc.reportDisabled({user:{...f.user,expiresAt:NOW+60000},keyId,installId:INSTALL,generation:0,signature}),undefined);
+  assert.equal(cut,true);
+  assert.equal(f.sq.prepare('SELECT revoked_at FROM seed_sync_keys WHERE key_id=?').get(keyId).revoked_at,null);
+ }finally{f.close();}});
+test('queued OFF refuses a bearer that expires before the post-verification write',async()=>{
+ const f=await fixture();try{
+  const {keyId}=await f.enroll();
+  const tuple={ownerId:f.user.ownerId,keyId,installId:INSTALL,generation:0};
+  const signature=base64urlEncode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},f.kp.privateKey,seedSyncDisableNoticeMessage(tuple))));
+  const prepare=f.db.prepare.bind(f.db);let cut=false;
+  f.db.prepare=sql=>{if(!cut&&sql.startsWith('SELECT public_jwk FROM seed_sync_keys')){cut=true;f.setNow(NOW+1);}return prepare(sql);};
+  const sessions={authenticate:async()=>({...f.user,clientKind:'android',expiresAt:NOW+1})};
+  const on=createSeedSyncHttp({db:f.db,sessions,service:f.svc,clock:()=>NOW});
+  const request=new Request(API+'/v1/manage/seed-sync/report-disabled',{method:'POST',headers:{Authorization:'Bearer a','Content-Type':'application/json'},body:JSON.stringify({keyId,installId:INSTALL,generation:0,signature})});
+  assert.equal((await on.fetch(request,{clientAddress:'notice-expiry-test'})).status,409);
   assert.equal(cut,true);
   assert.equal(f.sq.prepare('SELECT revoked_at FROM seed_sync_keys WHERE key_id=?').get(keyId).revoked_at,null);
  }finally{f.close();}});
