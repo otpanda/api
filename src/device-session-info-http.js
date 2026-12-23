@@ -1,8 +1,9 @@
 import {json,takeRateLimit} from './sessions.js';
 import {createDeviceSessionAuth} from './device-session-auth.js';
 import {normalLabel} from './passkey-providers.js';
+import {BROWSERS,SYSTEMS} from './platform-report.js';
+export {BROWSERS,SYSTEMS} from './platform-report.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',cors={'Access-Control-Allow-Origin':APP,Vary:'Origin'};
-export const BROWSERS=['chrome','edge','firefox','safari','opera','samsung','other'],SYSTEMS=['android','windows','mac','ios','linux','chromeos','other'];
 // A native Android session's browser and OS are the report it made at sign-in (platform-report.js) and are immutable here: this route only changes its name.
 // POST /v1/manage/session/describe {browser,os,name}: the CURRENT session describes itself for the device list. Display only, self-declared and
 // spoofable by the account's own session, never used for authority. Low-entropy only: closed browser and OS families; a free-text name exists only
