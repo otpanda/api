@@ -1,7 +1,8 @@
 import {normalLabel} from './passkey-providers.js';
 // The platform a client reports once, when it signs in. Display only: it is a self-declared claim, never used for authority.
 // Closed browser and OS families; a free-text device name exists only for native apps (Build.MODEL / device name), never for web
-// or extension sessions. It is written in the same batch that creates the session and cannot be changed afterwards except the name.
+// or extension sessions. The sign-in report is stored in the session creation batch. Android already locks its browser and OS;
+// the legacy web describe route still accepts display updates during the compatibility rollout.
 export const BROWSERS=['chrome','edge','firefox','safari','opera','samsung','other'],SYSTEMS=['android','windows','mac','ios','linux','chromeos','other'];
 // A client that sends nothing (an older build) is recorded as unknown, and that record is immutable too.
 export const UNKNOWN_PLATFORM=Object.freeze({browser:null,os:null,name:null});
