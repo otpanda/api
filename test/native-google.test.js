@@ -4,6 +4,7 @@ import { database } from './sqlite-helper.js';
 import { NativeSessionService } from '../src/native-sessions.js';
 import { NativeGoogle,verifyGoogleIdToken } from '../src/native-google.js';
 import { createNativeHttp } from '../src/native-http.js';
+import { createAccountOverviewHttp } from '../src/account-overview-http.js';
 import { DeviceSessionService } from '../src/device-sessions.js';
 import { base64urlEncode } from '../src/tokens.js';
 const NOW=1_800_000_000_000,API='https://otpanda-api.abrahammurciano.workers.dev',AUD='123-abc.apps.googleusercontent.com',enc=u=>base64urlEncode(new Uint8Array(u)),te=s=>new TextEncoder().encode(s);
@@ -84,3 +85,30 @@ test('recognition is minted on every issuance (account-level) unless remember:fa
  f.db.sqlite.exec('UPDATE recognized_browsers SET revoked_at=1');r=await login({recognition:rec});assert.equal(r.status,409,'revoked recognition');
  for(const bad of [{remember:'yes'},{recognition:5},{recognition:'x'.repeat(201)},{other:1}])assert.equal((await login(bad)).status,400);
  f.db.sqlite.close();});
+
+test('Android display names use the existing cosmetic profile field',async()=>{
+ const f=await fixture();
+ try{
+  const complete=async({name,claims={}}={})=>{
+   const {nonce}=await (await f.post('/auth/native/google/begin','')).json();
+   return f.post('/auth/native/google/complete',{id_token:await idToken({nonce,...claims}),renewal_key:await newKey(),...(name===undefined?{}:{display_name:name})});
+  };
+  const row=()=>f.q('SELECT owner_id,subject,email,picture,display_name FROM provider_identities');
+  const first=await complete({name:'  First Android Name  '});assert.equal(first.status,200);
+  assert.equal(row().display_name,'First Android Name');
+  const {access}=await first.json(),http=createAccountOverviewHttp({db:f.db,sessions:f.sessions,clock:()=>NOW,native:true});
+  const profile=await http.fetch(new Request(API+'/v1/manage/account',{headers:{Authorization:'Bearer '+access}}),{clientAddress:'192.0.2.1'});
+  assert.equal(profile.status,200);assert.equal((await profile.json()).name,'First Android Name');
+  assert.equal((await complete({claims:{name:'Name from token',picture:'https://lh3.googleusercontent.com/a/photo'}})).status,200);
+  const original=row();assert.equal(original.display_name,'Name from token');
+  assert.equal((await complete({name:'Changed Android Name'})).status,200);
+  assert.deepEqual({...row()},{...original,display_name:'Changed Android Name'});
+  for(const name of [undefined,' ','a'.repeat(101),'bad\u202ename',{text:'No'}]){
+   assert.equal((await complete({name})).status,200);
+   assert.equal(row().display_name,'Changed Android Name');
+  }
+  assert.equal((await complete({name:'No effect',claims:{email_verified:false}})).status,401);
+  assert.equal(row().display_name,'Changed Android Name');
+  assert.equal(f.q('SELECT count(*) n FROM accounts').n,1);
+ }finally{f.db.sqlite.close();}
+});
