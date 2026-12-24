@@ -42,20 +42,46 @@ jobs:
           config=qualification/wrangler.json
           dbid=''
           deployed=0
+          # Bounded shutdown for a background helper. A tail that ignores SIGTERM
+          # must never hold the step, and must never hold the scoped cleanup.
+          stop_pid() {
+            pid=${1:-}
+            [ -n "$pid" ] || return 0
+            kill "$pid" 2>/dev/null || true
+            n=0
+            while [ "$n" -lt 8 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.25; n=$((n+1)); done
+            if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null || true; fi
+            n=0
+            while [ "$n" -lt 8 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.25; n=$((n+1)); done
+            wait "$pid" 2>/dev/null || true
+            return 0
+          }
+          # Let a helper finish on its own (the projector drains the pipe once the
+          # tail closes), then stop it if it is still there.
+          reap_pid() {
+            pid=${1:-}
+            ticks=${2:-40}
+            [ -n "$pid" ] || return 0
+            n=0
+            while [ "$n" -lt "$ticks" ] && kill -0 "$pid" 2>/dev/null; do sleep 0.25; n=$((n+1)); done
+            if kill -0 "$pid" 2>/dev/null; then stop_pid "$pid"; fi
+            return 0
+          }
           cleanup() {
             result=$?
             cleanup_failed=0
             set +e
             sleep 10
-            if [ -n "${tailpid:-}" ]; then kill "$tailpid"; wait "$tailpid"; fi
-            if [ -n "${projectpid:-}" ]; then wait "$projectpid" || cleanup_failed=1; fi
-            if [ -s qualification/private-tail-errors.txt ]; then echo 'Tail stderr was nonempty; raw text not retained in artifacts.'; fi
+            # Scoped cleanup runs first and does not depend on the log helpers.
             if [ "$deployed" = 1 ]; then
               node qualification/delete-worker.mjs || cleanup_failed=1
             fi
             if [ -n "$dbid" ]; then
               QUALIFICATION_CONFIG="$config" node qualification/transfer/delete-database.mjs "$dbid" || cleanup_failed=1
             fi
+            if [ -n "${tailpid:-}" ]; then stop_pid "$tailpid"; tailpid=''; fi
+            if [ -n "${projectpid:-}" ]; then reap_pid "$projectpid"; projectpid=''; fi
+            if [ -s qualification/private-tail-errors.txt ]; then echo 'Tail stderr was nonempty; raw text not retained in artifacts.'; fi
             if [ "$cleanup_failed" != 0 ]; then exit 1; fi
             exit "$result"
           }
@@ -104,9 +130,9 @@ jobs:
           if [ "$control_status" -ne 0 ] || [ "$functional_status" -ne 0 ]; then exit 1; fi
           echo 'Fixture measurement finished. Logs captured, cleaning up.'
           sleep 8
-          kill "$tailpid" || true
-          wait "$tailpid" || true
-          wait "$projectpid"
+          stop_pid "$tailpid"
+          tailpid=''
+          reap_pid "$projectpid"
           projectpid=''
           # Keep the existing CPU check; this diagnostic is routing evidence only.
           node qualification/check-cpu.mjs
