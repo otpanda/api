@@ -3,23 +3,29 @@ import { writeFileSync } from 'node:fs';
 // Wait only on the read-only readiness endpoint. Never replay the mutating run.
 // Safe routing evidence: status, whether fetch followed a redirect, and the
 // final path. Never a body, a header, a token or an account identifier.
-const route = r => ' status=' + r.status + ' redirected=' + r.redirected + ' path=' + new URL(r.url).pathname;
+// Categorical only: never the randomized fixture prefix or a reflected URL.
+const basePath = new URL(process.argv[2]).pathname;
+const where = r => { const p = new URL(r.url).pathname; return p === basePath + '/ready' ? 'ready' : p === basePath + '/run' ? 'run' : 'other'; };
+const ev = r => 'status=' + r.status + ' route=' + where(r) + ' redirect=manual';
 let ready = false, lastReady = 'none';
 for (let n = 0; n < 30; n++) {
-  try {
-    const r = await fetch(process.argv[2] + '/ready');
-    lastReady = route(r);
-    if (r.redirected) break;
-    ready = r.status === 200 && (await r.json()).ready === true;
-  } catch (e) { lastReady = 'threw ' + (e?.message ?? e); }
+  let r;
+  try { r = await fetch(process.argv[2] + '/ready', { redirect: 'manual' }); }
+  catch (e) { lastReady = 'threw ' + (e?.message ?? e); }
+  if (r) {
+    lastReady = ev(r);
+    // Never follow a redirect: a 3xx is refused here, before any request is re-issued.
+    if (r.status >= 300 && r.status < 400) throw Error('Synthetic Worker readiness redirected;' + lastReady);
+    if (r.status === 200) { try { ready = (await r.json()).ready === true; } catch { ready = false; } }
+  }
   if (ready) break;
   await new Promise(resolve => setTimeout(resolve, 2000));
 }
 if (!ready) throw Error('Synthetic Worker readiness timed out;' + lastReady);
-const res = await fetch(process.argv[2] + '/run', { method: 'POST' });
+const res = await fetch(process.argv[2] + '/run', { method: 'POST', redirect: 'manual' });
 const text = await res.text(); let data;
-if (res.redirected) throw Error('Run was redirected;' + route(res));
-try { data = JSON.parse(text); } catch { throw Error('Non-JSON HTTP ' + res.status + ';' + route(res)); }
+if (res.status >= 300 && res.status < 400) throw Error('Run refused a redirect;' + ev(res));
+try { data = JSON.parse(text); } catch { throw Error('Non-JSON HTTP ' + res.status + ';' + ev(res)); }
 writeFileSync('qualification/transfer/transfer-result.json', JSON.stringify(data, null, 2));
 for (const c of data.checks ?? []) console.log(c.pass ? 'PASS' : 'FAIL', c.name, c.error ?? '');
 if (data.fatal) console.log('FATAL', data.fatal);

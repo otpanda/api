@@ -45,18 +45,38 @@ test('fails closed when readiness never arrives', async () => {
   await withServer((req, res) => { res.writeHead(404); res.end(); }, async base => {
     const r = await run(base);
     assert.notEqual(r.code, 0);
-    assert.match(r.err, /readiness timed out; status=404/);
+    assert.match(r.err, /readiness timed out;status=404 route=ready/);
   });
 });
 
-test('a redirected readiness probe is not readiness', async () => {
+test('a redirected readiness probe is refused without being followed', async () => {
+  let followed = 0;
   await withServer((req, res) => {
+    if (req.url.endsWith('/elsewhere')) { followed++; res.writeHead(200); return res.end('{}'); }
     if (req.url.endsWith('/ready')) { res.writeHead(302, {location:'/elsewhere'}); return res.end(); }
     res.writeHead(404); res.end();
   }, async base => {
     const r = await run(base);
     assert.notEqual(r.code, 0);
-    assert.match(r.err, /readiness timed out; status=404 redirected=true path=\/elsewhere/);
+    assert.match(r.err, /readiness redirected;status=302 route=ready redirect=manual/);
+    assert.equal(followed, 0, 'the client must not follow the redirect');
+    assert.ok(!r.err.includes('qualification-test'), 'no fixture prefix in the evidence');
+  });
+});
+
+test('a redirected run is refused without being followed or re-posted', async () => {
+  let posted = 0, followed = 0;
+  await withServer((req, res) => {
+    if (req.url.endsWith('/ready')) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    if (req.url.endsWith('/elsewhere')) { followed++; res.writeHead(200); return res.end('{}'); }
+    if (req.url.endsWith('/run') && req.method === 'POST') { posted++; res.writeHead(307, {location:'/elsewhere'}); return res.end(); }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /Run refused a redirect;status=307 route=run redirect=manual/);
+    assert.equal(posted, 1, 'the mutating POST is sent exactly once');
+    assert.equal(followed, 0, 'the client must not follow the redirect');
   });
 });
 
@@ -67,6 +87,7 @@ test('a wrong route or method still fails closed after readiness', async () => {
   }, async base => {
     const r = await run(base);
     assert.notEqual(r.code, 0);
-    assert.match(r.err, /Non-JSON HTTP 404; status=404 redirected=false path=\/qualification-test\/run/);
+    assert.match(r.err, /Non-JSON HTTP 404;status=404 route=run redirect=manual/);
+    assert.ok(!r.err.includes('qualification-test'), 'no fixture prefix in the evidence');
   });
 });
