@@ -1,0 +1,72 @@
+// Local fail-closed controls for the sharing qualification driver, no Cloudflare.
+// Each case runs the real driver against a local HTTP server.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const driver = new URL('./driver.mjs', import.meta.url).pathname;
+
+async function withServer(handler, fn) {
+  const server = createServer(handler);
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = 'http://127.0.0.1:' + server.address().port + '/qualification-test';
+  try { return await fn(base); } finally { await new Promise(r => server.close(r)); }
+}
+
+function run(base) {
+  const cwd = mkdtempSync(join(tmpdir(), 'sharing-driver-'));
+  mkdirSync(join(cwd, 'qualification', 'sharing'), { recursive: true });
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, [driver, base], { cwd });
+    let err = '';
+    child.stderr.on('data', d => { err += d; });
+    child.on('close', code => resolve({ code, err }));
+  });
+}
+
+test('waits for readiness instead of firing into a not-yet-serving route', async () => {
+  let started = Date.now();
+  await withServer((req, res) => {
+    const late = Date.now() - started < 1500;
+    if (req.url.endsWith('/ready') && !late) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    if (req.url.endsWith('/run') && req.method === 'POST' && !late) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({pass:true, checks:[]})); }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(base);
+    assert.equal(r.code, 0, 'driver stderr: ' + r.err);
+  });
+});
+
+test('fails closed when readiness never arrives', async () => {
+  await withServer((req, res) => { res.writeHead(404); res.end(); }, async base => {
+    const r = await run(base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /readiness timed out; status=404/);
+  });
+});
+
+test('a redirected readiness probe is not readiness', async () => {
+  await withServer((req, res) => {
+    if (req.url.endsWith('/ready')) { res.writeHead(302, {location:'/elsewhere'}); return res.end(); }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /readiness timed out; status=404 redirected=true path=\/elsewhere/);
+  });
+});
+
+test('a wrong route or method still fails closed after readiness', async () => {
+  await withServer((req, res) => {
+    if (req.url.endsWith('/ready')) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /Non-JSON HTTP 404; status=404 redirected=false path=\/qualification-test\/run/);
+  });
+});
