@@ -11,6 +11,16 @@ const target = base.href.replace(/\/$/, '');
 const basePath = base.pathname;
 const where = r => { const p = new URL(r.url).pathname; return p === basePath + '/ready' ? 'ready' : p === basePath + '/run' ? 'run' : 'other'; };
 const ev = r => 'status=' + r.status + ' route=' + where(r) + ' redirect=manual';
+// Categorical response shape: which layer answered, without any body content.
+// The fixture's own 404 is empty with no content-type; Cloudflare's route 404
+// is text/plain "error code: 1042"; a JSON body means a worker handler spoke.
+const shape = (r, body) => {
+  const ct = (r.headers.get('content-type') || '').split(';')[0].trim();
+  const kind = body.length === 0 ? 'empty' : ct === 'application/json' ? 'json' : ct.startsWith('text/') ? 'text' : 'other';
+  const len = body.length === 0 ? 'empty' : body.length < 64 ? 'short' : 'long';
+  return ' body=' + kind + ' ct=' + (ct || 'none') + ' len=' + len;
+};
+
 // Wait only on the read-only readiness route; never replay the mutating run.
 // A redirect is not readiness: it means this is not the fixture route.
 let ready = false, lastReady = 'none';
@@ -19,10 +29,11 @@ for (let n = 0; n < 30; n++) {
   try { r = await fetch(target + '/ready', { redirect: 'manual' }); }
   catch (e) { lastReady = 'threw ' + (e?.message ?? e); }
   if (r) {
-    lastReady = ev(r);
+    const body = await r.text();
+    lastReady = ev(r) + shape(r, body);
     // Never follow a redirect: a 3xx is refused here, before any request is re-issued.
     if (r.status >= 300 && r.status < 400) throw Error('Synthetic Worker readiness redirected;' + lastReady);
-    if (r.status === 200) { try { ready = (await r.json()).ready === true; } catch { ready = false; } }
+    if (r.status === 200) { try { ready = JSON.parse(body).ready === true; } catch { ready = false; } }
   }
   if (ready) break;
   await new Promise(resolve => setTimeout(resolve, 2000));
@@ -30,8 +41,8 @@ for (let n = 0; n < 30; n++) {
 if (!ready) throw Error('Synthetic Worker readiness timed out;' + lastReady);
 const res = await fetch(target + '/run', { method: 'POST', redirect: 'manual' });
 const text = await res.text(); let data;
-if (res.status >= 300 && res.status < 400) throw Error('Run refused a redirect;' + ev(res));
-try { data = JSON.parse(text); } catch { throw Error('Non-JSON HTTP ' + res.status + ';' + ev(res)); }
+if (res.status >= 300 && res.status < 400) throw Error('Run refused a redirect;' + ev(res) + shape(res, text));
+try { data = JSON.parse(text); } catch { throw Error('Non-JSON HTTP ' + res.status + ';' + ev(res) + shape(res, text)); }
 writeFileSync('qualification/sharing/sharing-result.json', JSON.stringify(data, null, 2));
 for (const c of data.checks ?? []) console.log(c.pass ? 'PASS' : 'FAIL', c.name, c.error ?? '');
 if (data.fatal) console.log('FATAL', data.fatal);

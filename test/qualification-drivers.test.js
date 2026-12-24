@@ -102,3 +102,25 @@ test('both drivers report a malformed base URL categorically', async () => {
     assert.ok(!r.err.includes('not a url'), 'the argument is never echoed');
   }
 });
+
+test('a fixture routing 404 and a Cloudflare route 404 are told apart, without body content', async () => {
+  // The fixture answers its own routing 404 with an empty body and no content type.
+  await withServer((req, res) => {
+    if (req.url.endsWith('/ready')) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /body=empty ct=none len=empty/);
+  });
+  // Cloudflare's own route 404 is text/plain "error code: 1042", 17 bytes.
+  await withServer((req, res) => {
+    if (req.url.endsWith('/ready')) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    res.writeHead(404, {'content-type':'text/plain; charset=UTF-8'}); res.end('error code: 1042\n');
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /body=text ct=text\/plain len=short/);
+    assert.ok(!r.err.includes('error code'), 'no body content in the evidence');
+  });
+});
