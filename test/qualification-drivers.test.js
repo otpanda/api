@@ -8,7 +8,9 @@ import { mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const driver = new URL('./driver.mjs', import.meta.url).pathname;
+const here = new URL('.', import.meta.url).pathname;
+const sharing = here + '../qualification/sharing/driver.mjs';
+const transfer = here + '../qualification/transfer/driver.mjs';
 
 async function withServer(handler, fn) {
   const server = createServer(handler);
@@ -17,7 +19,7 @@ async function withServer(handler, fn) {
   try { return await fn(base); } finally { await new Promise(r => server.close(r)); }
 }
 
-function run(base) {
+function run(driver, base) {
   const cwd = mkdtempSync(join(tmpdir(), 'sharing-driver-'));
   mkdirSync(join(cwd, 'qualification', 'sharing'), { recursive: true });
   return new Promise(resolve => {
@@ -36,14 +38,14 @@ test('waits for readiness instead of firing into a not-yet-serving route', async
     if (req.url.endsWith('/run') && req.method === 'POST' && !late) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({pass:true, checks:[]})); }
     res.writeHead(404); res.end();
   }, async base => {
-    const r = await run(base);
+    const r = await run(sharing, base);
     assert.equal(r.code, 0, 'driver stderr: ' + r.err);
   });
 });
 
 test('fails closed when readiness never arrives', async () => {
   await withServer((req, res) => { res.writeHead(404); res.end(); }, async base => {
-    const r = await run(base);
+    const r = await run(sharing, base);
     assert.notEqual(r.code, 0);
     assert.match(r.err, /readiness timed out;status=404 route=ready/);
   });
@@ -56,7 +58,7 @@ test('a redirected readiness probe is refused without being followed', async () 
     if (req.url.endsWith('/ready')) { res.writeHead(302, {location:'/elsewhere'}); return res.end(); }
     res.writeHead(404); res.end();
   }, async base => {
-    const r = await run(base);
+    const r = await run(sharing, base);
     assert.notEqual(r.code, 0);
     assert.match(r.err, /readiness redirected;status=302 route=ready redirect=manual/);
     assert.equal(followed, 0, 'the client must not follow the redirect');
@@ -72,7 +74,7 @@ test('a redirected run is refused without being followed or re-posted', async ()
     if (req.url.endsWith('/run') && req.method === 'POST') { posted++; res.writeHead(307, {location:'/elsewhere'}); return res.end(); }
     res.writeHead(404); res.end();
   }, async base => {
-    const r = await run(base);
+    const r = await run(sharing, base);
     assert.notEqual(r.code, 0);
     assert.match(r.err, /Run refused a redirect;status=307 route=run redirect=manual/);
     assert.equal(posted, 1, 'the mutating POST is sent exactly once');
@@ -85,9 +87,18 @@ test('a wrong route or method still fails closed after readiness', async () => {
     if (req.url.endsWith('/ready')) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
     res.writeHead(404); res.end();
   }, async base => {
-    const r = await run(base);
+    const r = await run(sharing, base);
     assert.notEqual(r.code, 0);
     assert.match(r.err, /Non-JSON HTTP 404;status=404 route=run redirect=manual/);
     assert.ok(!r.err.includes('qualification-test'), 'no fixture prefix in the evidence');
   });
+});
+
+test('both drivers report a malformed base URL categorically', async () => {
+  for (const driver of [sharing, transfer]) {
+    const r = await run(driver, 'not a url');
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /Invalid qualification base URL/);
+    assert.ok(!r.err.includes('not a url'), 'the argument is never echoed');
+  }
 });

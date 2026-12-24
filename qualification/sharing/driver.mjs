@@ -3,7 +3,12 @@ import { writeFileSync } from 'node:fs';
 // Safe routing evidence: status, whether fetch followed a redirect, and the
 // final path. Never a body, a header, a token or an account identifier.
 // Categorical only: never the randomized fixture prefix or a reflected URL.
-const basePath = new URL(process.argv[2]).pathname;
+// A malformed base URL is reported categorically: the argument itself is
+// never echoed into CI output.
+let base;
+try { base = new URL(process.argv[2]); } catch { throw Error('Invalid qualification base URL'); }
+const target = base.href.replace(/\/$/, '');
+const basePath = base.pathname;
 const where = r => { const p = new URL(r.url).pathname; return p === basePath + '/ready' ? 'ready' : p === basePath + '/run' ? 'run' : 'other'; };
 const ev = r => 'status=' + r.status + ' route=' + where(r) + ' redirect=manual';
 // Wait only on the read-only readiness route; never replay the mutating run.
@@ -11,7 +16,7 @@ const ev = r => 'status=' + r.status + ' route=' + where(r) + ' redirect=manual'
 let ready = false, lastReady = 'none';
 for (let n = 0; n < 30; n++) {
   let r;
-  try { r = await fetch(process.argv[2] + '/ready', { redirect: 'manual' }); }
+  try { r = await fetch(target + '/ready', { redirect: 'manual' }); }
   catch (e) { lastReady = 'threw ' + (e?.message ?? e); }
   if (r) {
     lastReady = ev(r);
@@ -23,7 +28,7 @@ for (let n = 0; n < 30; n++) {
   await new Promise(resolve => setTimeout(resolve, 2000));
 }
 if (!ready) throw Error('Synthetic Worker readiness timed out;' + lastReady);
-const res = await fetch(process.argv[2] + '/run', { method: 'POST', redirect: 'manual' });
+const res = await fetch(target + '/run', { method: 'POST', redirect: 'manual' });
 const text = await res.text(); let data;
 if (res.status >= 300 && res.status < 400) throw Error('Run refused a redirect;' + ev(res));
 try { data = JSON.parse(text); } catch { throw Error('Non-JSON HTTP ' + res.status + ';' + ev(res)); }
