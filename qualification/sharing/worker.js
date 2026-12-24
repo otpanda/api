@@ -5,6 +5,10 @@ let used = false;
 export default {
   async fetch(request, env) {
     const u = new URL(request.url), prefix = '/' + env.FIXTURE_PREFIX;
+    // Read-only readiness, mirroring the transfer fixture: a freshly deployed
+    // workers.dev route can answer 404 for a while, so the driver waits here
+    // instead of firing the single mutating POST into that window.
+    if (u.pathname === prefix + '/ready' && request.method === 'GET') return Response.json({synthetic:true, ready:true});
     if (u.pathname !== prefix + '/run' || request.method !== 'POST') return new Response(null, { status: 404 });
     if (used) return new Response(null, { status: 409 });
     used = true;

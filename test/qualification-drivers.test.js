@@ -1,0 +1,140 @@
+// Local fail-closed controls for the sharing qualification driver, no Cloudflare.
+// Each case runs the real driver against a local HTTP server.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const here = new URL('.', import.meta.url).pathname;
+const sharing = here + '../qualification/sharing/driver.mjs';
+const transfer = here + '../qualification/transfer/driver.mjs';
+
+async function withServer(handler, fn) {
+  const server = createServer(handler);
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = 'http://127.0.0.1:' + server.address().port + '/qualification-test';
+  try { return await fn(base); } finally { await new Promise(r => server.close(r)); }
+}
+
+function run(driver, base) {
+  const cwd = mkdtempSync(join(tmpdir(), 'sharing-driver-'));
+  mkdirSync(join(cwd, 'qualification', 'sharing'), { recursive: true });
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, [driver, base], { cwd });
+    let err = '';
+    child.stderr.on('data', d => { err += d; });
+    child.on('close', code => resolve({ code, err }));
+  });
+}
+
+test('waits for readiness instead of firing into a not-yet-serving route', async () => {
+  let started = Date.now();
+  await withServer((req, res) => {
+    const late = Date.now() - started < 1500;
+    if (req.url.endsWith('/ready') && !late) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    if (req.url.endsWith('/run') && req.method === 'POST' && !late) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({pass:true, checks:[]})); }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.equal(r.code, 0, 'driver stderr: ' + r.err);
+  });
+});
+
+test('fails closed when readiness never arrives', async () => {
+  await withServer((req, res) => { res.writeHead(404); res.end(); }, async base => {
+    const r = await run(sharing, base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /readiness timed out;status=404 route=ready/);
+  });
+});
+
+test('a redirected readiness probe is refused without being followed', async () => {
+  let followed = 0;
+  await withServer((req, res) => {
+    if (req.url.endsWith('/elsewhere')) { followed++; res.writeHead(200); return res.end('{}'); }
+    if (req.url.endsWith('/ready')) { res.writeHead(302, {location:'/elsewhere'}); return res.end(); }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /readiness redirected;status=302 route=ready redirect=manual/);
+    assert.equal(followed, 0, 'the client must not follow the redirect');
+    assert.ok(!r.err.includes('qualification-test'), 'no fixture prefix in the evidence');
+  });
+});
+
+test('a redirected run is refused without being followed or re-posted', async () => {
+  let posted = 0, followed = 0;
+  await withServer((req, res) => {
+    if (req.url.endsWith('/ready')) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    if (req.url.endsWith('/elsewhere')) { followed++; res.writeHead(200); return res.end('{}'); }
+    if (req.url.endsWith('/run') && req.method === 'POST') { posted++; res.writeHead(307, {location:'/elsewhere'}); return res.end(); }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /Run refused a redirect;status=307 route=run redirect=manual/);
+    assert.equal(posted, 1, 'the mutating POST is sent exactly once');
+    assert.equal(followed, 0, 'the client must not follow the redirect');
+  });
+});
+
+test('a wrong route or method still fails closed after readiness', async () => {
+  await withServer((req, res) => {
+    if (req.url.endsWith('/ready')) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /Non-JSON HTTP 404;status=404 route=run redirect=manual/);
+    assert.ok(!r.err.includes('qualification-test'), 'no fixture prefix in the evidence');
+  });
+});
+
+test('both drivers report a malformed base URL categorically', async () => {
+  for (const driver of [sharing, transfer]) {
+    const r = await run(driver, 'not a url');
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /Invalid qualification base URL/);
+    assert.ok(!r.err.includes('not a url'), 'the argument is never echoed');
+  }
+});
+
+test('a fixture routing 404 and a Cloudflare route 404 are told apart, without body content', async () => {
+  // The fixture answers its own routing 404 with an empty body and no content type.
+  await withServer((req, res) => {
+    if (req.url.endsWith('/ready')) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /body=empty ct=none len=empty/);
+  });
+  // Cloudflare's own route 404 is text/plain "error code: 1042", 17 bytes.
+  await withServer((req, res) => {
+    if (req.url.endsWith('/ready')) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    res.writeHead(404, {'content-type':'text/plain; charset=UTF-8'}); res.end('error code: 1042\n');
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /body=text ct=text len=short/);
+    assert.ok(!r.err.includes('error code'), 'no body content in the evidence');
+  });
+});
+
+test('an arbitrary server-controlled content type is reduced to a category, never printed', async () => {
+  const injected = 'application/x-' + 'secretvalue123';
+  await withServer((req, res) => {
+    if (req.url.endsWith('/ready')) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    res.writeHead(404, {'content-type': injected}); res.end('nope');
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /ct=other/);
+    assert.ok(!r.err.includes(injected), 'the header value never appears');
+    assert.ok(!r.err.includes('secretvalue123'), 'no fragment of the header appears');
+  });
+});
