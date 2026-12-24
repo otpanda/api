@@ -14,11 +14,20 @@ const ev = r => 'status=' + r.status + ' route=' + where(r) + ' redirect=manual'
 // Categorical response shape: which layer answered, without any body content.
 // The fixture's own 404 is empty with no content-type; Cloudflare's route 404
 // is text/plain "error code: 1042"; a JSON body means a worker handler spoke.
+// The content type is server-controlled, so it is reduced to a fixed
+// allowlisted category and never printed as a value.
+const contentTypeClass = ct => {
+  const value = ct.split(';')[0].trim().toLowerCase();
+  if (value === '') return 'none';
+  if (value === 'application/json') return 'json';
+  if (value === 'text/plain') return 'text';
+  return 'other';
+};
 const shape = (r, body) => {
-  const ct = (r.headers.get('content-type') || '').split(';')[0].trim();
-  const kind = body.length === 0 ? 'empty' : ct === 'application/json' ? 'json' : ct.startsWith('text/') ? 'text' : 'other';
+  const ct = contentTypeClass(r.headers.get('content-type') || '');
+  const kind = body.length === 0 ? 'empty' : ct === 'json' ? 'json' : ct === 'text' ? 'text' : 'other';
   const len = body.length === 0 ? 'empty' : body.length < 64 ? 'short' : 'long';
-  return ' body=' + kind + ' ct=' + (ct || 'none') + ' len=' + len;
+  return ' body=' + kind + ' ct=' + ct + ' len=' + len;
 };
 
 // Wait only on the read-only readiness route; never replay the mutating run.

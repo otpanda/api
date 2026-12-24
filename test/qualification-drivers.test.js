@@ -120,7 +120,21 @@ test('a fixture routing 404 and a Cloudflare route 404 are told apart, without b
   }, async base => {
     const r = await run(sharing, base);
     assert.notEqual(r.code, 0);
-    assert.match(r.err, /body=text ct=text\/plain len=short/);
+    assert.match(r.err, /body=text ct=text len=short/);
     assert.ok(!r.err.includes('error code'), 'no body content in the evidence');
+  });
+});
+
+test('an arbitrary server-controlled content type is reduced to a category, never printed', async () => {
+  const injected = 'application/x-' + 'secretvalue123';
+  await withServer((req, res) => {
+    if (req.url.endsWith('/ready')) { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    res.writeHead(404, {'content-type': injected}); res.end('nope');
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /ct=other/);
+    assert.ok(!r.err.includes(injected), 'the header value never appears');
+    assert.ok(!r.err.includes('secretvalue123'), 'no fragment of the header appears');
   });
 });
