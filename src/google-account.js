@@ -6,8 +6,8 @@ export class GoogleAccountService {
  // Keeps the cosmetic picture and display name current on each Google sign-in. Never affects authority.
  // Default: a missing or invalid claim clears the stored value (the browser flow always requests the profile
  // scope, so an absent claim there means the Google account no longer has one). Native Credential Manager
- // tokens carry no profile claims at all, so those sign-ins pass preserveMissingProfile and only ever set
- // values their token actually carries - a CM sign-in must not erase what a browser sign-in stored.
+ // tokens may lack profile claims. Those sign-ins pass preserveMissingProfile so a missing value does not
+ // erase a stored value. Both sources use the same cosmetic name field.
  async refreshPicture(identity,{preserveMissingProfile=false}={}){
   const picture=googlePictureUrl(identity.picture)??null,name=googleDisplayName(identity.name)??null;
   if(preserveMissingProfile){

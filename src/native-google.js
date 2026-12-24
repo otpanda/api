@@ -3,7 +3,7 @@
 // simple cases (an already linked identity, or a brand new account) and only when the owner has no
 // "extra verification on new devices" protection. Every other case returns browser_required and creates nothing.
 import {generateAccessToken,parseAccessToken,digestSecret,digestToHex} from './tokens.js';
-import {googleEmailEvidence} from './account-identity.js';
+import {googleDisplayName,googleEmailEvidence} from './account-identity.js';
 import {GoogleAccountService} from './google-account.js';
 import {importRenewalKey} from './access-renewal.js';
 import {FirstPasskeyEnrollment} from './first-passkey-enrollment.js';
@@ -49,7 +49,7 @@ export class NativeGoogle{
   return {nonce:s.token,expiresAt:now+NONCE_TTL};
  }
  // status: ok | browser_required | denied | unavailable
- async complete({idToken,renewalKey,recognition,remember,verify=false,platform,enroll}){
+ async complete({idToken,displayName,renewalKey,recognition,remember,verify=false,platform,enroll}){
   if(!this.configured)return {status:'unavailable'};
   if(!await importRenewalKey(renewalKey))return {status:'denied'};
   const now=this.now(),claims=await verifyGoogleIdToken({token:idToken,audiences:this.audiences,authorizedParties:this.authorizedParties,getKey:this.getKey,now});if(!claims)return {status:'denied'};
@@ -58,6 +58,10 @@ export class NativeGoogle{
   const claimed=await this.db.prepare('DELETE FROM native_google_nonces WHERE nonce_id=?1 AND secret_digest=?2 AND created_at<=?3 AND expires_at>?3 RETURNING nonce_id').bind(n.tokenId,digestToHex(await digestSecret(n.secret)),now).first();
   if(!claimed)return {status:'denied'};
   let identity;try{identity=googleEmailEvidence(claims);}catch{return {status:'denied'};}
+  // Display text from the same picker result. Only the validated token binds
+  // the Google subject and mailbox; the label is never identity evidence.
+  const name=googleDisplayName(displayName);
+  if(name!==undefined)identity={...identity,name};
   const account=await this.accounts.resolve(identity,{preserveMissingProfile:true});
   if(account?.status==='existing-account'&&typeof this.continuations==='function'){
    // The Google subject is not linked yet but this mailbox already has an account: same pending link the web uses. It is bound to this

@@ -42,7 +42,7 @@ export function googlePictureUrl(value) {
   if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search || u.hash || !/^[a-z0-9-]+\.googleusercontent\.com$/.test(u.hostname)) return undefined;
   return u.href === value ? value : undefined;
 }
-// Cosmetic display name from the verified Google ID token. Bounded plain text, never used for authority or matching.
+// Cosmetic Google display name. Bounded plain text, never used for authority or matching.
 export function googleDisplayName(value) {
   if (typeof value !== 'string') return undefined;
   const v = value.normalize('NFC').trim();
