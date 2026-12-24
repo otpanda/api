@@ -1,8 +1,7 @@
-name: Common-horizon actual Worker CPU qualification
+name: Isolated common-horizon routing diagnostic
 # Called by release.yml before the production deploy, and dispatchable by hand to prove it. Runs in the separate test Cloudflare account.
 # Deploys a throwaway Worker and scratch D1, never production.
 on:
-  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,6 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   qualify:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test/otp227-scratch-routing'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -48,6 +48,8 @@ jobs:
             set +e
             sleep 10
             if [ -n "${tailpid:-}" ]; then kill "$tailpid"; wait "$tailpid"; fi
+            if [ -n "${projectpid:-}" ]; then wait "$projectpid" || cleanup_failed=1; fi
+            if [ -s qualification/private-tail-errors.txt ]; then echo 'Tail stderr was nonempty; raw text not retained in artifacts.'; fi
             if [ "$deployed" = 1 ]; then
               node qualification/delete-worker.mjs || cleanup_failed=1
             fi
@@ -76,18 +78,37 @@ jobs:
           # Set before deploy: cleanup must cover an interrupted successful upload.
           deployed=1
           npx wrangler deploy --config "$config"
-          npx wrangler tail --config "$config" --format json > qualification/tail.jsonl 2> qualification/tail-errors.txt &
+          mkfifo qualification/scratch-tail.pipe
+          node qualification/scratch-tail-project.mjs < qualification/scratch-tail.pipe > qualification/tail.jsonl &
+          projectpid=$!
+          npx wrangler tail --config "$config" --format json > qualification/scratch-tail.pipe 2> qualification/private-tail-errors.txt &
           tailpid=$!
           sleep 12
           prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/wrangler.json")).vars.FIXTURE_PREFIX)')
           worker=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/wrangler.json")).name)')
           base="https://$worker.otpanda-test.workers.dev/$prefix"
+          # One control pair, then one functional sequence. No functional retries.
+          set +e
+          node qualification/scratch-http-evidence.mjs "$base"
+          control_status=$?
           node qualification/driver.mjs "$base"
-          dart qualification/client-http.dart "$base"
+          functional_status=$?
+          if [ "$functional_status" -eq 0 ]; then
+            dart qualification/client-http.dart "$base"
+            functional_status=$?
+          fi
+          if [ "$functional_status" -ne 0 ]; then
+            node qualification/scratch-http-evidence.mjs "$base" after
+          fi
+          set -e
+          if [ "$control_status" -ne 0 ] || [ "$functional_status" -ne 0 ]; then exit 1; fi
           echo 'Fixture measurement finished. Logs captured, cleaning up.'
           sleep 8
           kill "$tailpid" || true
           wait "$tailpid" || true
+          wait "$projectpid"
+          projectpid=''
+          # Keep the existing CPU check; this diagnostic is routing evidence only.
           node qualification/check-cpu.mjs
       - name: Preserve synthetic aggregate results
         if: always()
@@ -97,5 +118,4 @@ jobs:
           path: |
             qualification/*-result.json
             qualification/tail.jsonl
-            qualification/tail-errors.txt
           retention-days: 2

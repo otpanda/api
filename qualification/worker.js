@@ -11,9 +11,13 @@ function counted(db){
 }
 export default {async fetch(request,env){
  const u=new URL(request.url),prefix='/'+env.FIXTURE_PREFIX;
- if(!u.pathname.startsWith(prefix+'/'))return new Response(null,{status:404});
- const path=u.pathname.slice(prefix.length);
- if(!['/v1/manage/totp-codes','/v1/manage/session'].includes(path))return new Response(null,{status:404});
+ const inPrefix=u.pathname.startsWith(prefix+'/');
+ const path=inPrefix?u.pathname.slice(prefix.length):'';
+ const route=path==='/ready'?'ready':path==='/v1/manage/totp-codes'?'batch':path==='/v1/manage/session'?'session':'miss';
+ const ray=request.headers.get('cf-ray');
+ console.log(JSON.stringify({ingress:route,ray:/^[0-9a-f]{16,32}(?:-[A-Z]{3})?$/.test(ray??'')?ray:null}));
+ if(route==='ready')return Response.json({ready:true},{headers:{'x-qual-fixture':'ready'}});
+ if(route==='miss')return new Response(null,{status:404,headers:{'x-qual-fixture':'miss'}});
  const requestId=crypto.randomUUID();
  const isolate={isolateId:isolateId??=crypto.randomUUID(),requestOrdinal:++requestOrdinal};
  console.log(JSON.stringify({qualificationRequestId:requestId,...isolate}));
