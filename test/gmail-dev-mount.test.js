@@ -1,3 +1,4 @@
+import {SEED_SYNC_NOTICE_CRON} from '../src/seed-sync-notices.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createAuthOnlyWorker} from '../src/auth-only-worker.js';
@@ -144,7 +145,7 @@ test('wrangler declares exactly the four non-secret Gmail pins and leaves activa
  assert.notEqual(v.GMAIL_SOURCE_CLIENT_ID,v.GOOGLE_CLIENT_ID);
  assert.ok(!String(v.NATIVE_GOOGLE_AUDIENCES).split(',').map(x=>x.trim()).includes(v.GMAIL_SOURCE_CLIENT_ID));
  // Other existing configuration is unchanged.
- assert.equal(v.DEPLOYMENT_STAGE,'auth-only');assert.equal(v.AUTH_ONLY_SIGNUP_MODE,'public');assert.deepEqual(d.triggers.crons,['*/15 * * * *','*/5 * * * *']);
+ assert.equal(v.DEPLOYMENT_STAGE,'auth-only');assert.equal(v.AUTH_ONLY_SIGNUP_MODE,'public');assert.deepEqual(d.triggers.crons,['*/15 * * * *','*/5 * * * *',SEED_SYNC_NOTICE_CRON]);
 });
 
 test('declared pins plus the enable value and secrets build the services; without the enable value nothing mounts',async()=>{
