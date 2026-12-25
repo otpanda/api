@@ -3,6 +3,8 @@
 // No substituted proof service. Only the clock, the trusted address and the code keys are injected. Synthetic data, no network.
 import test from 'node:test';import assert from 'node:assert/strict';
 import {database} from './sqlite-helper.js';import {authenticator} from './passkey-fixture.js';
+import {createAuthOnlyWorker} from '../src/auth-only-worker.js';
+import {SEED_SYNC_NOTICE_CRON} from '../src/seed-sync-notices.js';
 import {createIdentityRuntime} from '../src/identity-runtime.js';import {DeviceSessionService} from '../src/device-sessions.js';
 import {SeedCipher} from '../src/seed-cipher.js';import {TotpSeedStore} from '../src/totp-seeds.js';
 import {seedSyncProofMessage} from '../src/seed-sync-proof.js';import {entriesDigest} from '../src/seed-sync.js';
@@ -74,3 +76,20 @@ test('boundary on the composed runtime: always mounted (no readiness switch), an
   assert.equal((await w.post('context',{},{origin:'https://otpanda.github.io'})).status,403);assert.equal((await w.post('context',{},{auth:null})).status,401);
  }finally{w.close();}
  const web=await world({kind:'web'});try{assert.notEqual((await web.post('context',{})).status,200,'a web session is not an android session');}finally{web.close();}});
+
+test('a real offline-key enrollment produces one delivered notice through the mounted Worker cron',async()=>{
+ const w=await world();try{
+  const e=await w.enroll();assert.equal(e.ef.status,200);
+  const sent=[],worker=createAuthOnlyWorker({clock:()=>NOW,fetchImpl:async(url,request)=>{
+   assert.equal(url,'https://api.brevo.com/v3/smtp/email');sent.push(JSON.parse(request.body));
+   return Response.json({messageId:'synthetic-notice'},{status:201});
+  }});
+  const env={DEPLOYMENT_STAGE:'auth-only',DB:w.db,BREVO_API_KEY:'synthetic',BREVO_SENDER_EMAIL:'project@example.test',BREVO_REPLY_TO_EMAIL:'project@example.test'};
+  await worker.scheduled({cron:SEED_SYNC_NOTICE_CRON},env);
+  await worker.scheduled({cron:SEED_SYNC_NOTICE_CRON},env);
+  assert.equal(sent.length,1);assert.deepEqual(sent[0].to,[{email:'synthetic@example.test'}]);
+  assert.match(sent[0].subject,/OTPanda offline codes/);
+  const payload=JSON.stringify(sent[0]);assert.ok(!payload.includes(e.keyId)&&!payload.includes(INSTALL));
+  assert.equal(w.sq.prepare('SELECT delivered_at FROM seed_sync_notices').get().delivered_at,NOW);
+ }finally{w.close();}
+});

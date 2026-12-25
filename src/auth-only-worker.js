@@ -7,6 +7,7 @@ import {sharingManagementPaths} from './sharing-routes-http.js';
 // Public auth-only deployment entry. Interactive screens belong to the app.
 // Auth-only is deliberately smaller than the complete browser adapter.
 import {deliverRecoveryNotifications,drainRecoveryCodeJobs,recoveryDeliveryHealth,recoveryDeliveryStatus,expireRecoveryCodeJobs} from './recovery-notifier.js';
+import {deliverSeedSyncNotices,seedSyncNoticeHealth,SEED_SYNC_NOTICE_BATCH,SEED_SYNC_NOTICE_CRON} from './seed-sync-notices.js';
 import {CodeCipher} from './code-cipher.js';
 import {importBrowserKeyring} from './browser-keyring.js';
 import {createRecoveryNotificationDelivery,createRecoveryMailDelivery} from './recovery-mail-transport.js';
@@ -89,6 +90,22 @@ export function createAuthOnlyWorker({fetchImpl=(...args)=>globalThis.fetch(...a
  }
   async function schedule(event,env,ctx) {
    if(env?.DEPLOYMENT_STAGE!=='auth-only'||!env.DB?.prepare)return;
+   if(event?.cron===SEED_SYNC_NOTICE_CRON){
+    // A separate invocation; at most 5 mail submissions and 19 D1 queries.
+    // Log aggregate failures only. Never include recipient, key, or payload.
+    const work=(async()=>{
+     try{
+      const deliver=createRecoveryNotificationDelivery({apiKey:env.BREVO_API_KEY,senderEmail:env.BREVO_SENDER_EMAIL,replyToEmail:env.BREVO_REPLY_TO_EMAIL,fetchImpl});
+      await deliverSeedSyncNotices({db:env.DB,clock,deliver,limit:SEED_SYNC_NOTICE_BATCH});
+     }catch{console.warn('seed-sync-notice-scheduler-failed');}
+     try{
+      const health=await seedSyncNoticeHealth({db:env.DB,clock});
+      if(health.alert)console.warn('seed-sync-notice-attention',JSON.stringify(health));
+     }catch{console.warn('seed-sync-notice-health-failed');}
+    })();
+    if(ctx?.waitUntil)ctx.waitUntil(work);else await work;
+    return;
+   }
    // Realtime delivery runs in its OWN cron invocation (its own 50 query allowance), never next to the identity cleanup.
    if(event?.cron===REALTIME_CRON){
     // Per-category worst case: D1 <= 20 (drain) + 25 (Gmail) = 45 of 50; Google fetch <= 25; Durable Object <= 25. Not "45 combined": 70 operations in total. CPU is unproven.

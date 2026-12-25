@@ -93,8 +93,8 @@ export class SeedSync {
    const [,ins]=await this.db.batch([
     this.db.prepare(`UPDATE seed_sync_keys SET revoked_at=?5,revoked_reason='superseded' WHERE owner_id=?2 AND install_id=?8 AND revoked_at IS NULL AND ?11 IS NOT NULL AND key_id=?11 AND key_id!=?1 AND ${shared}`).bind(row.key_id,row.owner_id,row.public_jwk,row.generation,at,row.credential_id,digest,row.install_id,user.deviceId,n,pred),
     this.db.prepare(`INSERT INTO seed_sync_keys(key_id,owner_id,install_id,public_jwk,public_key_digest,generation,credential_id,created_at,last_device_id,enrolled_device_id) SELECT ?1,?2,?8,?3,?7,?4,?6,?5,?9,(SELECT g.device_id FROM seed_sync_signin_grants g WHERE g.key_id=?1 AND g.device_id=?9 AND g.owner_id=?2 AND g.consumed_at IS NOT NULL) WHERE NOT EXISTS(SELECT 1 FROM seed_sync_keys WHERE owner_id=?2 AND install_id=?8 AND revoked_at IS NULL) AND (?11 IS NULL OR changes()=1) AND ${shared}`).bind(row.key_id,row.owner_id,row.public_jwk,row.generation,at,row.credential_id,digest,row.install_id,user.deviceId,n,pred),
-    // New-device security notice, atomic with the key: only if the key INSERT directly before it inserted a row. Needs migration 0053.
-    this.db.prepare("INSERT INTO seed_sync_notices(notice_id,owner_id,key_id,kind,created_at) SELECT ?3,?2,?1,'enrolled',?4 WHERE changes()=1 AND EXISTS(SELECT 1 FROM seed_sync_keys WHERE key_id=?1 AND owner_id=?2 AND revoked_at IS NULL)").bind(row.key_id,row.owner_id,crypto.randomUUID(),at),
+    // New-device security notice, atomic with the key: only if the key INSERT directly before it inserted a row. Only this delivery-capable writer queues sendable mail (migration 0096).
+    this.db.prepare("INSERT INTO seed_sync_notices(notice_id,owner_id,key_id,kind,created_at,delivery_ready) SELECT ?3,?2,?1,'enrolled',?4,1 WHERE changes()=1 AND EXISTS(SELECT 1 FROM seed_sync_keys WHERE key_id=?1 AND owner_id=?2 AND revoked_at IS NULL)").bind(row.key_id,row.owner_id,crypto.randomUUID(),at),
    ]);
    if(ins.meta.changes<1)return;
    await this.#event(row.owner_id,row.key_id,'enrolled');
