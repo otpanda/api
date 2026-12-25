@@ -61,3 +61,44 @@ test('uncertain delivery is not marked sent; next eligible run retries and termi
   assert.doesNotMatch(JSON.stringify(warnings),/notice@example|private-notice|fixture-key|provider-private/);
  }finally{sq.close();}
 });
+
+for(const outcome of ['failure','success'])test(`a stale ${outcome} cannot settle the newer worker's terminal attempt`,async()=>{
+ const db=database(),sq=db.sqlite;
+ try{
+  enrollFixture(sq);add(sq,'overlapping');
+  sq.prepare("UPDATE seed_sync_notices SET attempts=3 WHERE notice_id='overlapping'").run();
+  const state=()=>({...sq.prepare("SELECT attempts,claimed_until,delivered_at,failed_at FROM seed_sync_notices WHERE notice_id='overlapping'").get()});
+  const submit=()=>{let entered,finish;return {
+   started:new Promise(r=>{entered=r;}),
+   fetchImpl:()=>{entered();return new Promise(r=>{finish=r;});},
+   settle:status=>finish(Response.json(status===201?{messageId:'synthetic-accepted'}:{error:'synthetic-rejected'},{status})),
+  };};
+  const stale=submit(),current=submit();let now=NOW;
+  const make=x=>createAuthOnlyWorker({clock:()=>now,fetchImpl:x.fetchImpl});
+  const env=envFor(db),first=run(make(stale),env);await stale.started;
+  assert.deepEqual(state(),{attempts:4,claimed_until:NOW+60_000,delivered_at:null,failed_at:null});
+  now+=61_000;
+  const second=run(make(current),env);await current.started;
+  const currentClaim={attempts:5,claimed_until:now+60_000,delivered_at:null,failed_at:null};
+  assert.deepEqual(state(),currentClaim);
+  stale.settle(outcome==='success'?201:503);await first;
+  assert.deepEqual(state(),currentClaim,'obsolete worker must not clear or settle the newer lease');
+  current.settle(201);await second;
+  assert.deepEqual(state(),{...currentClaim,claimed_until:0,delivered_at:now});
+ }finally{sq.close();}
+});
+
+test('the second row receives its own full lease after a delayed first submission',async()=>{
+ const db=database(),sq=db.sqlite;
+ try{
+  enrollFixture(sq);add(sq,'first');add(sq,'second');let now=NOW,sends=0;
+  const worker=createAuthOnlyWorker({clock:()=>now,fetchImpl:async()=>{
+   sends++;
+   if(sends===1){now+=61_000;}
+   else assert.equal(sq.prepare("SELECT claimed_until FROM seed_sync_notices WHERE notice_id='second'").get().claimed_until,now+60_000);
+   return Response.json({messageId:'synthetic-accepted'},{status:201});
+  }});
+  await run(worker,envFor(db));assert.equal(sends,2);
+  assert.equal(sq.prepare('SELECT count(*) n FROM seed_sync_notices WHERE delivered_at IS NOT NULL').get().n,2);
+ }finally{sq.close();}
+});

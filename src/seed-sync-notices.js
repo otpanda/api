@@ -21,14 +21,29 @@ export async function deliverSeedSyncNotices({db,deliver,clock=Date.now,limit=10
  try{out.healed=(await db.prepare('UPDATE seed_sync_notices SET failed_at=?1,claimed_until=0 WHERE notice_id IN (SELECT notice_id FROM seed_sync_notices WHERE delivery_ready=1 AND delivered_at IS NULL AND failed_at IS NULL AND attempts>=?2 AND claimed_until<=?1 ORDER BY created_at,notice_id LIMIT ?3)').bind(now,MAX_ATTEMPTS,limit).run()).meta.changes;}catch{}
  const due=await db.prepare('SELECT notice_id FROM seed_sync_notices WHERE delivery_ready=1 AND delivered_at IS NULL AND failed_at IS NULL AND attempts<?1 AND next_attempt_at<=?2 AND claimed_until<=?2 ORDER BY next_attempt_at,created_at,notice_id LIMIT ?3').bind(MAX_ATTEMPTS,now,limit).all();
  for(const {notice_id:id} of due.results){
-  const row=await db.prepare('UPDATE seed_sync_notices SET attempts=attempts+1,claimed_until=?2 WHERE notice_id=?1 AND delivery_ready=1 AND delivered_at IS NULL AND failed_at IS NULL AND attempts<?3 AND next_attempt_at<=?4 AND claimed_until<=?4 RETURNING owner_id,kind,attempts').bind(id,now+LEASE,MAX_ATTEMPTS,now).first();
+  // A previous send may have spent time on the network. Each row gets its own
+  // full lease, and each settlement must still own that exact claim.
+  const at=clock();
+  const row=await db.prepare('UPDATE seed_sync_notices SET attempts=attempts+1,claimed_until=?2 WHERE notice_id=?1 AND delivery_ready=1 AND delivered_at IS NULL AND failed_at IS NULL AND attempts<?3 AND next_attempt_at<=?4 AND claimed_until<=?4 RETURNING owner_id,kind,attempts,claimed_until').bind(id,at+LEASE,MAX_ATTEMPTS,at).first();
   if(!row)continue;
+  let accepted=false;
   try{
    const a=await db.prepare('SELECT email FROM account_emails WHERE owner_id=?1 AND verified_at IS NOT NULL').bind(row.owner_id).first();if(!a)throw new Error('no mailbox');
-   await deliver({kind:'seed-sync-'+row.kind,to:a.email});
-   await db.prepare('UPDATE seed_sync_notices SET delivered_at=?2,claimed_until=0 WHERE notice_id=?1 AND delivered_at IS NULL').bind(id,clock()).run();out.delivered++;
+   await deliver({kind:'seed-sync-'+row.kind,to:a.email});accepted=true;
+  }catch{}
+  const settledAt=clock();
+  try{
+   const stillClaimed='notice_id=?1 AND delivery_ready=1 AND delivered_at IS NULL AND failed_at IS NULL AND attempts=?3 AND claimed_until=?4';
+   const settled=accepted
+    ?await db.prepare(`UPDATE seed_sync_notices SET delivered_at=?2,claimed_until=0 WHERE ${stillClaimed}`).bind(id,settledAt,row.attempts,row.claimed_until).run()
+    :await db.prepare(`UPDATE seed_sync_notices SET claimed_until=0,next_attempt_at=?5,failed_at=CASE WHEN attempts>=?6 THEN ?2 END WHERE ${stillClaimed}`).bind(id,settledAt,row.attempts,row.claimed_until,settledAt+60_000*2**row.attempts,MAX_ATTEMPTS).run();
+   if(settled.meta.changes===1){if(accepted)out.delivered++;else out.failed++;}
+   else out.superseded=(out.superseded??0)+1;
   }catch{
-   await db.prepare('UPDATE seed_sync_notices SET claimed_until=0,next_attempt_at=?2,failed_at=CASE WHEN attempts>=?3 THEN ?4 END WHERE notice_id=?1 AND delivered_at IS NULL').bind(id,clock()+60_000*2**row.attempts,MAX_ATTEMPTS,clock()).run().catch(()=>{out.unmarked=(out.unmarked??0)+1;});out.failed++;
+   // A confirmed provider acceptance with an unconfirmed DB write is not a
+   // provider failure. Leave the existing lease for bounded recovery.
+   out.unmarked=(out.unmarked??0)+1;
+   if(!accepted)out.failed++;
   }
  }
  try{out.pruned=(await db.prepare('DELETE FROM seed_sync_notices WHERE notice_id IN (SELECT notice_id FROM seed_sync_notices WHERE delivered_at IS NOT NULL AND delivered_at<?1 ORDER BY delivered_at,notice_id LIMIT 50)').bind(now-RETAIN_DELIVERED_MS).run()).meta.changes;}catch{}
