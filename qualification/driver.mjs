@@ -1,14 +1,39 @@
-import{readFileSync}from'node:fs';
-const fixture=JSON.parse(readFileSync(new URL('./fixture.json',import.meta.url),'utf8'));
-import {writeFileSync}from'node:fs';
-import assert from'node:assert/strict';
-const results=[],base=process.argv[2];
-// Cold batch first, then first ordinary session and warm batch on same isolate.
-for(const kind of ['batch','future30','future60','session','future30','future60',...Array(4).fill('batch')]){
- const q=new URLSearchParams({window:'600'});if(kind==='future30')q.set('from','30');if(kind==='future60')q.set('from','60');for(const id of fixture.ids.slice(0,10))q.append('entry',id);
- const response=await fetch(base+(kind==='session'?'/v1/manage/session':'/v1/manage/totp-codes?'+q),{headers:{Authorization:'Bearer '+fixture.access}});
- const text=await response.text();let data;try{data=JSON.parse(text);}catch{throw Error('Non-JSON HTTP '+response.status);}
- assert.equal(response.status,200);
- const r={kind,requestId:data.requestId,isolateId:data.isolateId,requestOrdinal:data.requestOrdinal,status:data.status,d1Queries:data.queryCount,wallMs:data.wallMs,totalCodes:data.body.totalCodes};results.push(r);console.log(JSON.stringify(r));await new Promise(resolve=>setTimeout(resolve,1000));
+import{readFileSync,writeFileSync}from'node:fs';
+import {responseEvidence,rememberResponse,recordFirstFailure,firstFailureRow} from './common-horizon-diagnostics.mjs';
+const stage='node-batch';
+let attempt=0,recorded=false;
+function fail(response,detail){
+ const evidence=responseEvidence(response,detail);
+ recorded=true;recordFirstFailure(firstFailureRow(stage,attempt||1,evidence));
+ throw Error(JSON.stringify({stage,ordinal:attempt||1,...evidence}));
 }
-writeFileSync('qualification/batch-result.json',JSON.stringify({scope:'Cold encrypted TOTP batch first, first ordinary session second, warm batch repeat third. Wall stage durations are not CPU. Tail request IDs correlate actual CPU.',results},null,2));
+try{
+ const fixture=JSON.parse(readFileSync(new URL('./fixture.json',import.meta.url),'utf8'));
+ const results=[],base=process.argv[2];
+ // Cold batch first, then first ordinary session and warm batch on same isolate.
+ for(const kind of ['batch','future30','future60','session','future30','future60',...Array(4).fill('batch')]){
+  const q=new URLSearchParams({window:'600'});if(kind==='future30')q.set('from','30');if(kind==='future60')q.set('from','60');for(const id of fixture.ids.slice(0,10))q.append('entry',id);
+  let response;attempt++;
+  // One request per step, in the original order. A redirect is never followed: it is a classified failure.
+  try{response=await fetch(base+(kind==='session'?'/v1/manage/session':'/v1/manage/totp-codes?'+q),{headers:{Authorization:'Bearer '+fixture.access},redirect:'manual'});}
+  catch{fail(undefined,{failure:'transport'});}
+  let text;try{text=await response.text();}catch{fail(response,{failure:'body-read'});}
+  let data;try{data=JSON.parse(text);}catch{fail(response,{reason:text.length===0?'empty-body':'invalid-json',empty:text.length===0});}
+  if(response.status!==200)fail(response,{empty:text.length===0});
+  // A 200 envelope must be a plain object with a plain body object, matching the Dart client: a top-level array is
+  // not an envelope, and an array body is not a body. Both are malformed responses, never a raw exception.
+  if(!data||typeof data!=='object'||Array.isArray(data))fail(response,{reason:'invalid-json'});
+  if(!data.body||typeof data.body!=='object'||Array.isArray(data.body))fail(response,{reason:'missing-envelope'});
+  const r={kind,requestId:data.requestId,isolateId:data.isolateId,requestOrdinal:data.requestOrdinal,status:data.status,d1Queries:data.queryCount,wallMs:data.wallMs,totalCodes:data.body.totalCodes};results.push(r);
+  const observed=rememberResponse(r);
+  // The original rows remain local for the CPU verifier; CI logs only safe scalars.
+  const measure=value=>Number.isFinite(value)&&value>=0?value:null;
+  console.log(JSON.stringify({kind,...observed,status:response.status,d1Queries:measure(r.d1Queries),wallMs:measure(r.wallMs),totalCodes:measure(r.totalCodes)}));
+  await new Promise(resolve=>setTimeout(resolve,1000));
+ }
+ writeFileSync('qualification/batch-result.json',JSON.stringify({scope:'Cold encrypted TOTP batch first, first ordinary session second, warm batch repeat third. Wall stage durations are not CPU. Tail request IDs correlate actual CPU.',results},null,2));
+}catch(error){
+ // A failure before any request leaves the run unattempted; anything else that escaped classification is still bounded.
+ if(!recorded){const evidence=responseEvidence(undefined,{failure:attempt?'unclassified':'no-attempt'});recordFirstFailure(firstFailureRow(stage,attempt||1,evidence));}
+ throw error;
+}
