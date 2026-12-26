@@ -89,13 +89,14 @@ jobs:
           kill "$tailpid" || true
           wait "$tailpid" || true
           node qualification/check-cpu.mjs
+      - name: Summarize correlated Tail evidence without exporting raw logs
+        if: always()
+        continue-on-error: true
+        run: node qualification/common-horizon-diagnostics.mjs
       - name: Preserve synthetic aggregate results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: isolated-qualification-results
-          path: |
-            qualification/*-result.json
-            qualification/tail.jsonl
-            qualification/tail-errors.txt
+          path: qualification/common-horizon-diagnostics-result.json
           retention-days: 2
