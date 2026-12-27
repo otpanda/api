@@ -50,10 +50,22 @@ for (let n = 0; n < 30; n++) {
   await new Promise(resolve => setTimeout(resolve, 2000));
 }
 if (!ready) throw Error('Synthetic Worker readiness timed out;' + lastReady);
-const res = await fetch(target + '/run', { method: 'POST', redirect: 'manual' });
-const text = await res.text(); let data;
-if (res.status >= 300 && res.status < 400) throw Error('Run refused a redirect;' + ev(res) + shape(res, text));
-try { data = JSON.parse(text); } catch { throw Error('Non-JSON HTTP ' + res.status + ';' + ev(res) + shape(res, text)); }
+// Cloudflare's own 404 is answered at the edge before the Worker runs, so the run request is retried on that
+// shape only: a 404 whose body is not JSON. A JSON 404 is the fixture answering, a redirect, a 5xx and a
+// transport error are all refused at once. The fixture's one-shot guard answers 409 to a replay, so a request
+// that did reach the Worker can never run a second time.
+let res, text, data, transient = 0;
+for (;;) {
+  res = await fetch(target + '/run', { method: 'POST', redirect: 'manual' });
+  text = await res.text();
+  if (res.status >= 300 && res.status < 400) throw Error('Run refused a redirect;' + ev(res) + shape(res, text));
+  let parsed;
+  try { parsed = JSON.parse(text); } catch {
+    if (res.status === 404 && transient < 3) { transient++; console.log(JSON.stringify({ kind: 'sharing', transientRetry: transient, status: res.status })); await new Promise(r => setTimeout(r, 3000)); continue; }
+    throw Error('Non-JSON HTTP ' + res.status + ';' + ev(res) + shape(res, text));
+  }
+  data = parsed; break;
+}
 writeFileSync('qualification/sharing/sharing-result.json', JSON.stringify(data, null, 2));
 for (const c of data.checks ?? []) console.log(c.pass ? 'PASS' : 'FAIL', c.name, c.error ?? '');
 if (data.fatal) console.log('FATAL', data.fatal);

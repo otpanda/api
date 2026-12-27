@@ -253,7 +253,8 @@ test('diagnostic CLI projects only categorical output, excluding unrelated raw T
 test('real Dart client classifies a first failure once and records it for the artifact',{skip:!dartBin},async()=>{
  await withFixture((req,res)=>{res.writeHead(404,{'content-type':'text/html','cf-ray':ray});res.end(privateText);},async ({run,methods,qualification,summarize,failureRow})=>{
   const r=await run(dartBin,dart); assert.notEqual(r.code,0);assert.match(r.stderr,/http-404\/html/);assert.ok(r.stderr.includes(ray));assertPrivate(r.stderr);
-  assert.equal(methods.length,1);assert.ok(!existsSync(join(qualification,'dart-result.json')));
+  // The read-only GET is retried three times before the run fails, so the fixture sees four attempts.
+  assert.equal(methods.length,4);assert.ok(methods.every(m=>m.method==='GET'&&m.authorized));assert.ok(!existsSync(join(qualification,'dart-result.json')));
   assert.deepEqual(failureRow(),row('dart-batch',1,'http-404/html',ray));
   writeFileSync(join(qualification,'tail.jsonl'),'');
   const artifact=JSON.parse((await summarize()).out);

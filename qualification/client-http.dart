@@ -46,17 +46,27 @@ Future<void> main(List<String> args) async {
   try {for(var i=0;i<2;i++) {
    final ticket=store.begin(ids);
    attempt=i+1;
-   final HttpClientResponse response;
    // One request per step. An inherited redirect is not followed: it is a classified failure.
-   try {final req=await client.getUrl(uri);req.followRedirects=false;req.headers.set('Authorization','Bearer ${fixture['access']}');response=await req.close();}
-   catch (_) {_fail(null,attempt,failure:'transport');}
-   final String text;
-   try {text=await utf8.decoder.bind(response).join();}
-   catch (_) {_fail(response,attempt,failure:'body-read');}
-   if(response.statusCode!=200)_fail(response,attempt,empty:text.isEmpty);
-   final Map envelope;
-   try {envelope=jsonDecode(text) as Map;}
-   catch (_) {_fail(response,attempt,reason:text.isEmpty?'empty-body':'invalid-json',empty:text.isEmpty);}
+   // The request is a read-only GET, so a route that answers a brief Cloudflare 404 is retried rather than
+   // measured: on 2026-12-24 a request mid-run got that 404 after four good ones, which no readiness wait before
+   // the first request can prevent. A 404 that survives three retries is still a failure, and nothing here can
+   // replay a mutating call, because every request this client makes is a GET.
+   HttpClientResponse? response;
+   var transient=0;
+   String text;
+   Map envelope;
+   for(;;) {
+    try {final req=await client.getUrl(uri);req.followRedirects=false;req.headers.set('Authorization','Bearer ${fixture['access']}');response=await req.close();}
+    catch (_) {_fail(null,attempt,failure:'transport');}
+    try {text=await utf8.decoder.bind(response!).join();}
+    catch (_) {_fail(response,attempt,failure:'body-read');}
+    try {envelope=jsonDecode(text) as Map;break;}
+    catch (_) {
+     if(response!.statusCode==404&&transient<3){transient++;stdout.writeln(jsonEncode({'attempt':attempt,'transientRetry':transient,'status':404}));await Future<void>.delayed(const Duration(seconds:3));continue;}
+     _fail(response,attempt,reason:text.isEmpty?'empty-body':'invalid-json',empty:text.isEmpty);
+    }
+   }
+   if(response!.statusCode!=200)_fail(response,attempt,empty:text.isEmpty);
    // A 200 whose envelope has no body object is a malformed response, not a raw exception.
    if(envelope['body'] is! Map)_fail(response,attempt,reason:'missing-envelope');
    results.add({'requestId':envelope['requestId'],'kind':'dart','isolateId':envelope['isolateId'],'requestOrdinal':envelope['requestOrdinal'],'totalCodes':(envelope['body'] as Map)['totalCodes']});
