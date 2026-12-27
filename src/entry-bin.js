@@ -74,41 +74,52 @@ export const ENTRY_BIN_COLUMNS = {
   entry_domain_associations: ['viewer_id','entry_id']
 };
 
-const jsonObject = (columns) =>
-  `json_object(${columns.map(name => `'${name}',${name}`).join(',')})`;
+
+// Columns SQLite stores as BLOB. json_object() refuses a BLOB ("JSON cannot hold
+// BLOB values"), so the snapshot carries these as hex and the restore turns them
+// back into bytes. A schema test fails if a BLOB column appears here unmapped.
+export const ENTRY_BIN_BLOBS = {
+  entry_tokens: ['token_digest']
+};
+
+const blobColumns = (table) => new Set(ENTRY_BIN_BLOBS[table] ?? []);
+
+const jsonObject = (table) => {
+  const blobs = blobColumns(table);
+  return `json_object(${ENTRY_BIN_COLUMNS[table].map(name => `'${name}',${blobs.has(name) ? `hex(${name})` : name}`).join(',')})`;
+};
 
 // The snapshot as one SQL expression over the entry being deleted. Each child is a
 // correlated subquery read inside the same statement as the delete, so nothing can
 // be written between the two: there is no window left to miss.
 export function snapshotJsonSql() {
-  const parts = [`'entries',json_array(${jsonObject(ENTRY_BIN_COLUMNS.entries)})`];
+  const parts = [`'entries',json_array(${jsonObject('entries')})`];
   for (const table of ENTRY_BIN_TABLES) {
     // json(...) keeps the child array a JSON value; without it json_object would
     // embed the text and the snapshot would carry strings instead of rows.
-    parts.push(`'${table}',json(COALESCE((SELECT json_group_array(${jsonObject(ENTRY_BIN_COLUMNS[table])}) FROM ${table} WHERE entry_id=?1),'[]'))`);
+    parts.push(`'${table}',json(COALESCE((SELECT json_group_array(${jsonObject(table)}) FROM ${table} WHERE entry_id=?1),'[]'))`);
   }
   return `json_object(${parts.join(',')})`;
 }
 
 const COLUMN = /^[A-Za-z0-9_]+$/;
 
-// Read every row the delete will cascade away, while the entry is still there.
-export async function snapshotEntry(db, entryId) {
-  const entry = await db.prepare('SELECT * FROM entries WHERE entry_id=?1').bind(entryId).first();
-  if (!entry) return null;
-  const snapshot = { entries: [entry] };
-  for (const table of ENTRY_BIN_TABLES) {
-    const rows = await db.prepare(`SELECT * FROM ${table} WHERE entry_id=?1`).bind(entryId).all();
-    snapshot[table] = rows.results ?? [];
-  }
-  return snapshot;
+function fromHex(text) {
+  if (typeof text !== 'string' || text.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(text)) return null;
+  const bytes = new Uint8Array(text.length / 2);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(text.slice(i * 2, i * 2 + 2), 16);
+  return bytes;
 }
 
 function insertFromRow(table, row) {
   const columns = Object.keys(row).filter(name => COLUMN.test(name));
   if (!columns.length) return null;
+  const blobs = blobColumns(table);
   const marks = columns.map((_, i) => `?${i + 1}`).join(',');
-  return { sql: `INSERT INTO ${table}(${columns.join(',')}) VALUES(${marks}) ON CONFLICT DO NOTHING`, values: columns.map(name => row[name]) };
+  // BLOB columns travelled as hex, so they go back as bytes; anything else is
+  // already the value the column held.
+  const values = columns.map(name => (blobs.has(name) ? fromHex(row[name]) : row[name]));
+  return { sql: `INSERT INTO ${table}(${columns.join(',')}) VALUES(${marks}) ON CONFLICT DO NOTHING`, values };
 }
 
 // Statements that put a snapshotted entry back, entry row first so the children's
