@@ -14,8 +14,20 @@ for(let n=0;n<30;n++){try{const r=await fetch(base+'/ready');ready=r.status===20
 if(!ready)throw Error('Synthetic Worker readiness timed out');
 const save=pass=>writeFileSync(OUT,JSON.stringify({synthetic:true,pass,metering:{ceiling:CEILING,perRequestCap:PER_REQUEST_CAP,inFlightOvershootBound:IN_FLIGHT_OVERSHOOT,cumulative:state.cum},phases:state.phases},null,2));
 if(!mayStartNext(state.cum)){console.log('STOP before '+phase+': row ceiling');state.phases[phase]={skipped:'row ceiling'};save(false);writeFileSync(STATE,JSON.stringify(state));process.exit(1);}
-const res=await fetch(base+'/'+phase,{method:'POST'}),text=await res.text();let data;
-try{data=JSON.parse(text);}catch{state.phases[phase]={httpStatus:res.status,pass:false};save(false);writeFileSync(STATE,JSON.stringify(state));console.log('FATAL HTTP '+res.status);process.exit(1);}
+// Cloudflare's own 404 answers at the edge before the Worker runs, so only that shape is retried: a 404 with a
+// non-JSON body, and a JSON 404, a 5xx or a transport error still fails the run at once. A replay is safe because
+// the fixture answers 404 only before it starts work; the in-memory guard is not the protection, since it does not
+// span isolates.
+let res,text,data,transient=0;
+for(;;){
+ res=await fetch(base+'/'+phase,{method:'POST'});text=await res.text();
+ let parsed;
+ try{parsed=JSON.parse(text);}catch{
+  if(res.status===404&&transient<3){transient++;console.log(JSON.stringify({kind:'seed-sync-upgrade',phase,transientRetry:transient,status:res.status}));await new Promise(r=>setTimeout(r,3000));continue;}
+  state.phases[phase]={httpStatus:res.status,pass:false};save(false);writeFileSync(STATE,JSON.stringify(state));console.log('FATAL HTTP '+res.status);process.exit(1);
+ }
+ data=parsed;break;
+}
 state.phases[phase]={httpStatus:res.status,...data};
 if(!Number.isFinite(data.totalRowsWritten)||!Number.isFinite(data.totalRowsRead)){console.log('STOP: no row counts reported');save(false);writeFileSync(STATE,JSON.stringify(state));process.exit(1);}
 state.cum.writes+=data.totalRowsWritten;state.cum.reads+=data.totalRowsRead;

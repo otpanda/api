@@ -83,14 +83,64 @@ test('a redirected run is refused without being followed or re-posted', async ()
 });
 
 test('a wrong route or method still fails closed after readiness', async () => {
+  let posted = 0;
   await withServer((req, res) => {
     if (req.url.endsWith('/run') && req.method === 'GET') { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    if (req.url.endsWith('/run') && req.method === 'POST') posted++;
     res.writeHead(404); res.end();
   }, async base => {
     const r = await run(sharing, base);
     assert.notEqual(r.code, 0);
     assert.match(r.err, /Non-JSON HTTP 404;status=404 route=run redirect=manual/);
+    // The run request is retried three times on an edge 404 and then fails, so the fixture sees four attempts.
+    assert.equal(posted, 4, 'the edge 404 is retried three times and then fails');
     assert.ok(!r.err.includes('qualification-test'), 'no fixture prefix in the evidence');
+  });
+});
+
+test('an edge 404 on the run is retried and a fresh attempt can pass', async () => {
+  let posted = 0;
+  await withServer((req, res) => {
+    if (req.url.endsWith('/run') && req.method === 'GET') { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    if (req.url.endsWith('/run') && req.method === 'POST') {
+      posted++;
+      // Cloudflare's own 404 answers before the Worker, so nothing ran and the request is safe to send again.
+      if (posted === 1) { res.writeHead(404, {'content-type':'text/plain; charset=UTF-8'}); return res.end('error code: 1042\n'); }
+      res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({pass:true, checks:[]}));
+    }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.equal(r.code, 0, 'driver stderr: ' + r.err);
+    assert.equal(posted, 2, 'the edge 404 is retried once and the second attempt runs');
+  });
+});
+
+test('a 409 replay answer is never retried', async () => {
+  let posted = 0;
+  await withServer((req, res) => {
+    if (req.url.endsWith('/run') && req.method === 'GET') { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    if (req.url.endsWith('/run') && req.method === 'POST') { posted++; res.writeHead(409); return res.end(); }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /Non-JSON HTTP 409;status=409 route=run/);
+    assert.equal(posted, 1, 'a 409 is not a retryable shape (and the in-memory guard is not the protection: it does not span isolates)');
+  });
+});
+
+test('a JSON 404 from the worker is never retried', async () => {
+  let posted = 0;
+  await withServer((req, res) => {
+    if (req.url.endsWith('/run') && req.method === 'GET') { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    if (req.url.endsWith('/run') && req.method === 'POST') { posted++; res.writeHead(404, {'content-type':'application/json'}); return res.end(JSON.stringify({pass:false, checks:[]})); }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /Sharing qualification failed, HTTP 404/);
+    assert.equal(posted, 1, 'a worker answer is measured, not retried');
   });
 });
 

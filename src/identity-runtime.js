@@ -34,7 +34,7 @@ import {createGoogleLinkTicketHttp} from './google-link-http.js';
 // Inactive browser identity composition. Never mounts legacy mutations,
 // OIDC, signup delivery or automatic account creation. Deployment stays gated.
 import {createEntryDomainsHttp} from './entry-domains-http.js';
-import {createEntryManageHttp} from './entry-manage-http.js';
+import {createEntryManageHttp,ENTRY_MANAGE_PATHS} from './entry-manage-http.js';
 import {createEntrySourcesHttp} from './entry-sources-http.js';
 import {createEntryRulesHttp} from './entry-rules-http.js';
 import {AssignmentIntents} from './assignment-intents.js';
@@ -214,7 +214,9 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
    else if(url.pathname==='/v1/manage/entry/domains')handler=entryDomains;
    else if(url.pathname==='/v1/manage/entry/sources')handler=entrySources;
    else if(['/v1/manage/rules/capabilities','/v1/manage/entry/rules','/v1/manage/entry/rule','/v1/manage/entry/rule/delete'].includes(url.pathname))handler=entryRules;
-   else if(['/v1/manage/entry/rename','/v1/manage/entry/account','/v1/manage/entry/delete','/v1/manage/entry/remove'].includes(url.pathname))handler=entryManage;
+   // Dispatch from the handler's own route list: a route added there and not here is a 404 the handler never
+   // sees (api#262: entry/bin and entry/restore shipped and were unreachable).
+   else if(ENTRY_MANAGE_PATHS.includes(url.pathname))handler=entryManage;
    else if(['/v1/manage/organization','/v1/manage/organization-copy'].includes(url.pathname))handler=organization;
    else if(['/v1/manage/workspace/bootstrap','/v1/manage/workspace/metadata'].includes(url.pathname))handler=workspaceMetadata;
    else if(realtimeHttp&&['/auth/realtime/ticket','/auth/realtime'].includes(url.pathname))handler=realtimeHttp;

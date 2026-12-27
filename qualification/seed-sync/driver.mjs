@@ -17,9 +17,22 @@ all.metering = { ceiling: CEILING, migrationAllowance: MIGRATION_ALLOWANCE, inFl
 for (const g of GROUPS) {
   // Stop BEFORE the next request when it could cross the ceiling. A request already in flight is bounded only by the Worker's per-request cap plus one statement.
   if (!mayStartNext(cum)) { all.groups[g] = { skipped: 'row ceiling', cumulative: { ...cum } }; failed = true; console.log('STOP before group ' + g + ': cumulative rows written ' + cum.writes + ', read ' + cum.reads + ' would risk the ceiling'); break; }
-  const res = await fetch(process.argv[2] + '/run?group=' + g, { method: 'POST' });
-  const text = await res.text(); let data;
-  try { data = JSON.parse(text); } catch { all.groups[g] = { httpStatus: res.status, pass: false }; failed = true; console.log('FATAL group ' + g + ' HTTP ' + res.status); break; }
+  // Cloudflare's own 404 answers at the edge before the Worker runs, so only that shape is retried: a 404 with a
+  // non-JSON body, and a JSON 404, a 5xx or a transport error still fails the run at once. A replay is safe because
+  // the fixture answers 404 only before it starts work; the in-memory guard is not the protection, since it does not
+  // span isolates.
+  let res, text, data, transient = 0;
+  for (;;) {
+    res = await fetch(process.argv[2] + '/run?group=' + g, { method: 'POST' });
+    text = await res.text();
+    let parsed;
+    try { parsed = JSON.parse(text); } catch {
+      if (res.status === 404 && transient < 3) { transient++; console.log(JSON.stringify({ kind: 'seed-sync', group: g, transientRetry: transient, status: res.status })); await new Promise(r => setTimeout(r, 3000)); continue; }
+      all.groups[g] = { httpStatus: res.status, pass: false }; failed = true; console.log('FATAL group ' + g + ' HTTP ' + res.status); break;
+    }
+    data = parsed; break;
+  }
+  if (!data) break;
   all.groups[g] = { httpStatus: res.status, ...data };
   // Fail closed when a response does not report its rows: the budget cannot be enforced without it.
   if (!Number.isFinite(data.totalRowsWritten) || !Number.isFinite(data.totalRowsRead)) { failed = true; console.log('STOP: group ' + g + ' did not report row counts'); break; }

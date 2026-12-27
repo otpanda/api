@@ -3,7 +3,10 @@ import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as M
 import {createDeviceSessionAuth} from './device-session-auth.js';
 import {ENTRY_BIN_TTL_MS,moveEntryToBin,restoreStatements} from './entry-bin.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',cors={'Access-Control-Allow-Origin':APP,Vary:'Origin'},ID=/^[A-Za-z0-9_-]{1,128}$/;
-const PATHS=new Set(['/v1/manage/entry/rename','/v1/manage/entry/account','/v1/manage/entry/delete','/v1/manage/entry/remove','/v1/manage/entry/restore','/v1/manage/entry/bin']);
+// Exported so the edge host's path tables can be asserted against this list: a route that exists
+// here but not at the edge is a 404 the handler never sees (api#262: entry/bin and entry/restore).
+export const ENTRY_MANAGE_PATHS=Object.freeze(['/v1/manage/entry/rename','/v1/manage/entry/account','/v1/manage/entry/delete','/v1/manage/entry/remove','/v1/manage/entry/restore','/v1/manage/entry/bin']);
+const PATHS=new Set(ENTRY_MANAGE_PATHS);
 // Owner rename/account/delete and recipient-only remove. Delete and remove take {entryId}.
 // Web device bearer only (no cookie, automation token or native token), owner-only by SQL: a recipient or stranger gets 404.
 // Same stack as passkey rename: no extra proof. The write is bound to the live device session; label/account triggers bump
