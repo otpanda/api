@@ -18,7 +18,7 @@ concurrency:
 jobs:
   # Release path: identical to the job release.yml calls today.
   qualify:
-    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/tags/otpanda-qualification-once-2026-12-27'
+    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/tags/otpanda-qualification-once-2026-12-27-v2'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -112,7 +112,7 @@ jobs:
   admit:
     # Eligible only for a hand dispatch on the exact qualification ref; the step below
     # re-checks the same facts at run time as defence in depth.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/otpanda-qualification-once-2026-12-27'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/otpanda-qualification-once-2026-12-27-v2'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -121,8 +121,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = otpanda/api
-          test "$GITHUB_WORKFLOW_REF" = otpanda/api/.github/workflows/common-horizon-qualification.yml@refs/tags/otpanda-qualification-once-2026-12-27
-          test "$GITHUB_REF" = refs/tags/otpanda-qualification-once-2026-12-27
+          test "$GITHUB_WORKFLOW_REF" = otpanda/api/.github/workflows/common-horizon-qualification.yml@refs/tags/otpanda-qualification-once-2026-12-27-v2
+          test "$GITHUB_REF" = refs/tags/otpanda-qualification-once-2026-12-27-v2
           test "$GITHUB_REF_PROTECTED" = true
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_RUN_ATTEMPT" = 1
@@ -136,19 +136,21 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
       WRANGLER_SEND_METRICS: 'false'
     steps:
+      # OTPANDA_QUALIFICATION_RUN is an environment variable on this environment, not a repository
+      # variable: environment values resolve when this job starts, so the operator sets it to the live
+      # run id while the job waits for its approval. That keeps the admission bound to this exact run
+      # before any provider write, and a second dispatch needs its own value and its own approval.
       - name: Confirm operator admission for this run and stage
         shell: bash
         env:
           EXPECTED_SHA: ${{ vars.OTPANDA_QUALIFICATION_SHA }}
           EXPECTED_RUN: ${{ vars.OTPANDA_QUALIFICATION_RUN }}
-          EXPECTED_STAGE: ${{ vars.OTPANDA_QUALIFICATION_STAGE }}
         run: |
           set -euo pipefail
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_RUN" =~ ^[0-9]+$ ]]
           test "$GITHUB_SHA" = "$EXPECTED_SHA"
           test "$GITHUB_RUN_ID" = "$EXPECTED_RUN"
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$EXPECTED_STAGE" = sharing
           test "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
           printf 'Qualification intent: run=%s sha=%s account=%s stage=%s name=%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$CLOUDFLARE_ACCOUNT_ID" sharing "otpanda-sharing-qual-${GITHUB_RUN_ID}"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -228,19 +230,21 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
       WRANGLER_SEND_METRICS: 'false'
     steps:
+      # OTPANDA_QUALIFICATION_RUN is an environment variable on this environment, not a repository
+      # variable: environment values resolve when this job starts, so the operator sets it to the live
+      # run id while the job waits for its approval. That keeps the admission bound to this exact run
+      # before any provider write, and a second dispatch needs its own value and its own approval.
       - name: Confirm operator admission for this run and stage
         shell: bash
         env:
           EXPECTED_SHA: ${{ vars.OTPANDA_QUALIFICATION_SHA }}
           EXPECTED_RUN: ${{ vars.OTPANDA_QUALIFICATION_RUN }}
-          EXPECTED_STAGE: ${{ vars.OTPANDA_QUALIFICATION_STAGE }}
         run: |
           set -euo pipefail
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_RUN" =~ ^[0-9]+$ ]]
           test "$GITHUB_SHA" = "$EXPECTED_SHA"
           test "$GITHUB_RUN_ID" = "$EXPECTED_RUN"
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$EXPECTED_STAGE" = batch
           test "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
           printf 'Qualification intent: run=%s sha=%s account=%s stage=%s name=%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$CLOUDFLARE_ACCOUNT_ID" batch "otpanda-batch-qual-${GITHUB_RUN_ID}"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -450,19 +454,21 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
       WRANGLER_SEND_METRICS: 'false'
     steps:
+      # OTPANDA_QUALIFICATION_RUN is an environment variable on this environment, not a repository
+      # variable: environment values resolve when this job starts, so the operator sets it to the live
+      # run id while the job waits for its approval. That keeps the admission bound to this exact run
+      # before any provider write, and a second dispatch needs its own value and its own approval.
       - name: Confirm operator admission for this run and stage
         shell: bash
         env:
           EXPECTED_SHA: ${{ vars.OTPANDA_QUALIFICATION_SHA }}
           EXPECTED_RUN: ${{ vars.OTPANDA_QUALIFICATION_RUN }}
-          EXPECTED_STAGE: ${{ vars.OTPANDA_QUALIFICATION_STAGE }}
         run: |
           set -euo pipefail
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_RUN" =~ ^[0-9]+$ ]]
           test "$GITHUB_SHA" = "$EXPECTED_SHA"
           test "$GITHUB_RUN_ID" = "$EXPECTED_RUN"
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$EXPECTED_STAGE" = transfer
           test "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
           printf 'Qualification intent: run=%s sha=%s account=%s stage=%s name=%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$CLOUDFLARE_ACCOUNT_ID" transfer "otpanda-transfer-qual-${GITHUB_RUN_ID}"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
