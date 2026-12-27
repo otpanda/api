@@ -3,26 +3,46 @@
 // subscriptions, the fixed RELEASE_PLAN=workers-free default in the qualification workflows' env (reviewed code,
 // no sha or time expiry) is required instead. It holds no credentials.
 // Live D1 analytics and database count are refreshed before each scratch suite.
-const PROD='a04834f19f0dfd5dc4eb47515d15478d',TEST='ff51fc5d6d33158b991f803fc5d77515',e=process.env,A=e.CLOUDFLARE_ACCOUNT_ID;
+const PROD='a04834f19f0dfd5dc4eb47515d15478d',TEST='ff51fc5d6d33158b991f803fc5d77515',QUAL='32411d7c6c83dcb3cdf2d0b0d0bc1d5d',e=process.env,A=e.CLOUDFLARE_ACCOUNT_ID;
 const stop=why=>{console.error('Release qualification gate closed: '+why);process.exit(1);};
 const fake=e.CLOUDFLARE_API_TOKEN==='ci-test-fake-token';
 const now=fake&&e.GATE_TEST_NOW?Number(e.GATE_TEST_NOW):Date.now();
 const base=fake&&e.CF_API_BASE?e.CF_API_BASE:'https://api.cloudflare.com/client/v4/';
 // A manual dispatch is allowed only against the separate test account, so qualification can be proven before a release.
-if(!(e.GITHUB_EVENT_NAME==='release'||(e.GITHUB_EVENT_NAME==='workflow_dispatch'&&e.CLOUDFLARE_ACCOUNT_ID===TEST))||e.GITHUB_RUN_ATTEMPT!=='1')stop('only a first-attempt published release is allowed');
-if(![PROD,TEST].includes(A)||!e.CLOUDFLARE_API_TOKEN)stop('account configuration');
+// Explicit event/account matrix: a published release may only ever run against production or the original
+// test account, and the replacement account is reachable only from a hand dispatch. Anything else stops
+// here, before any provider request, whatever RELEASE_PLAN says.
+const releaseRun=e.GITHUB_EVENT_NAME==='release'&&(A===PROD||A===TEST),manualRun=e.GITHUB_EVENT_NAME==='workflow_dispatch'&&(A===TEST||A===QUAL);
+if(!(releaseRun||manualRun)||e.GITHUB_RUN_ATTEMPT!=='1')stop('only a first-attempt published release is allowed');
+if(![PROD,TEST,QUAL].includes(A)||!e.CLOUDFLARE_API_TOKEN)stop('account configuration');
 const day=t=>new Date(t).toISOString().slice(0,10);
 if(Date.parse(day(now)+'T00:00:00Z')+86400000-now<600000)stop('daily reset too close');
+// Only the replacement account on a hand dispatch takes the affirmative-plan path;
+// the release path keeps the subscriptions check against the original test account.
+const qualificationOnly=e.GITHUB_EVENT_NAME==='workflow_dispatch'&&A===QUAL;
 const headers={Authorization:'Bearer '+e.CLOUDFLARE_API_TOKEN,'Content-Type':'application/json'};
 async function call(path,body){let r,j;try{r=await fetch(base+path,{method:body?'POST':'GET',headers,...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(20000)});j=await r.json();}catch{stop('live read unavailable');}if(!r.ok||j.success===false||j.errors?.length)stop('live read refused');return j;}
-// Plan: read subscriptions first. A non-free Workers/D1 row always stops. If subscriptions are unreadable, the owner's static
-// RELEASE_PLAN=workers-free is required. Output never includes plan details.
+// Only the exact replacement-account manual candidate uses affirmative Workers plan proof.
+// The documentation defines plan="free" as neither Workers Paid nor Enterprise. This GET
+// needs Observability Read, not Billing. A paid, missing or unreadable result always stops.
 let planSource='subscriptions';
-{let r,j;try{r=await fetch(base+'accounts/'+A+'/subscriptions',{headers,signal:AbortSignal.timeout(20000)});j=await r.json();}catch{r=undefined;}
+if(qualificationOnly){
+ let r,j;
+ try{
+  r=await fetch(base+'accounts/'+A+'/observability/usage/limit',{headers,redirect:'error',signal:AbortSignal.timeout(20000)});
+  j=await r.json();
+ }catch{stop('authenticated account plan unreadable');}
+ if(!r.ok||j?.success!==true||!Array.isArray(j.errors)||j.errors.length||typeof j.result?.plan!=='string')stop('authenticated account plan unreadable');
+ if(j.result.plan!=='free')stop('affirmative Workers Free proof missing');
+ planSource='observability-usage-limit';
+}else{
+ // The existing release path is untouched: live subscriptions override the legacy fallback.
+ let r,j;try{r=await fetch(base+'accounts/'+A+'/subscriptions',{headers,signal:AbortSignal.timeout(20000)});j=await r.json();}catch{r=undefined;}
  if(r&&r.ok&&j&&j.success!==false&&!j.errors?.length&&Array.isArray(j.result)){
   const paid=j.result.map(x=>String(x.rate_plan?.public_name??'')+' '+String(x.rate_plan?.id??'')).filter(x=>/workers|d1/i.test(x)&&!/free/i.test(x));
   if(paid.length)stop('a non-free Workers/D1 plan is present');
- }else{planSource='RELEASE_PLAN';if(e.RELEASE_PLAN!=='workers-free')stop('plan unreadable and RELEASE_PLAN is not workers-free');}}
+ }else{planSource='RELEASE_PLAN';if(e.RELEASE_PLAN!=='workers-free')stop('plan unreadable and RELEASE_PLAN is not workers-free');}
+}
 const q={query:'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){d1AnalyticsAdaptiveGroups(limit:1000,filter:{date_geq:$d,date_leq:$d}){sum{rowsRead rowsWritten}}}}}',variables:{a:A,d:day(now)}};
 const j=await call('graphql',q),groups=j?.data?.viewer?.accounts?.[0]?.d1AnalyticsAdaptiveGroups;
 if(!Array.isArray(groups)||groups.length>=1000)stop('daily meter incomplete');

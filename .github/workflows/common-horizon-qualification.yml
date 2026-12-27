@@ -1,7 +1,13 @@
-name: Common-horizon actual Worker CPU qualification
-# Called by release.yml before the production deploy, and dispatchable by hand to prove it. Runs in the separate test Cloudflare account.
-# Deploys a throwaway Worker and scratch D1, never production.
+name: OTPanda qualification (release call, plus one authorized hand dispatch)
+# Two entry paths in one file. release.yml calls this workflow through workflow_call and the
+# `qualify` job below keeps exactly the behaviour it has today, on the original test account.
+# A hand dispatch from the protected qualification tag runs the one-shot replacement-account
+# stages; they are unreachable from a release-triggered call.
 on:
+  # The release path still calls this workflow from release.yml, unchanged, and
+  # must keep qualifying exactly as it does today. A hand dispatch from the
+  # protected qualification tag runs the one-shot qualification on the
+  # replacement test account; the admission job refuses any other run.
   workflow_call:
   workflow_dispatch:
 permissions:
@@ -10,7 +16,9 @@ concurrency:
   group: otpanda-common-horizon-cpu
   cancel-in-progress: false
 jobs:
+  # Release path: identical to the job release.yml calls today.
   qualify:
+    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/tags/otpanda-qualification-once-2026-12-27'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -99,4 +107,444 @@ jobs:
         with:
           name: isolated-qualification-results
           path: qualification/common-horizon-diagnostics-result.json
+          retention-days: 2
+
+  admit:
+    # Eligible only for a hand dispatch on the exact qualification ref; the step below
+    # re-checks the same facts at run time as defence in depth.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/otpanda-qualification-once-2026-12-27'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Admit only the exact qualification event and tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = otpanda/api
+          test "$GITHUB_WORKFLOW_REF" = otpanda/api/.github/workflows/common-horizon-qualification.yml@refs/tags/otpanda-qualification-once-2026-12-27
+          test "$GITHUB_REF" = refs/tags/otpanda-qualification-once-2026-12-27
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_RUN_ATTEMPT" = 1
+  sharing:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [admit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: otpanda-qualification-once-sharing
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - name: Confirm operator admission for this run and stage
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ vars.OTPANDA_QUALIFICATION_SHA }}
+          EXPECTED_RUN: ${{ vars.OTPANDA_QUALIFICATION_RUN }}
+          EXPECTED_STAGE: ${{ vars.OTPANDA_QUALIFICATION_STAGE }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_RUN" =~ ^[0-9]+$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          test "$GITHUB_RUN_ID" = "$EXPECTED_RUN"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$EXPECTED_STAGE" = sharing
+          test "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
+          printf 'Qualification intent: run=%s sha=%s account=%s stage=%s name=%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$CLOUDFLARE_ACCOUNT_ID" sharing "otpanda-sharing-qual-${GITHUB_RUN_ID}"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check actual checkout
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - name: Free-plan check and live capacity (read-only)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.OTPANDA_QUALIFICATION_ONCE_TOKEN }}
+        run: node qualification/release-gate.mjs
+      - name: Create isolated resources, run checks and delete
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.OTPANDA_QUALIFICATION_ONCE_TOKEN }}
+        run: |
+          set -euo pipefail
+          config=qualification/sharing/wrangler.json
+          name="otpanda-sharing-qual-${GITHUB_RUN_ID}"
+          dbid=''
+          cleanup_failed=0
+          deployed=0
+          cleanup() {
+            result=$?
+            set +e
+            if [ "$deployed" = 1 ]; then
+              node qualification/sharing/delete-worker.mjs || cleanup_failed=1
+            fi
+            if [ -n "$dbid" ]; then
+              node qualification/sharing/delete-database.mjs "$dbid" || cleanup_failed=1
+            fi
+            if [ "$cleanup_failed" != 0 ]; then exit 1; fi
+            exit "$result"
+          }
+          trap cleanup EXIT
+          ./node_modules/.bin/wrangler d1 create "$name" --config "$config" > qualification/sharing/database-create.txt
+          dbid=$(node -e 'const fs=require("fs");const x=fs.readFileSync("qualification/sharing/database-create.txt","utf8");const m=x.match(/"database_id"\s*:\s*"([0-9a-f-]{36})"/);if(m)process.stdout.write(m[1])')
+          [[ "$dbid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          printf 'Qualification database: name=%s id=%s\n' "$name" "$dbid"
+          node - "$dbid" "$name" <<'JS'
+          const fs=require('fs'),crypto=require('crypto');
+          const p='qualification/sharing/wrangler.json',x=JSON.parse(fs.readFileSync(p));
+          x.name=process.argv[3];
+          x.vars.FIXTURE_PREFIX='qualification-'+crypto.randomBytes(12).toString('hex');
+          x.d1_databases[0].database_id=process.argv[2];
+          x.d1_databases[0].database_name=process.argv[3];
+          fs.writeFileSync(p,JSON.stringify(x,null,2));
+          JS
+          ./node_modules/.bin/wrangler d1 migrations apply "$name" --remote --config "$config"
+          # Set before deploy so an interrupted upload is still cleaned up.
+          deployed=1
+          ./node_modules/.bin/wrangler deploy --config "$config"
+          printf 'Qualification Worker upload acknowledged: name=%s\n' "$name"
+          sleep 10
+          prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/sharing/wrangler.json")).vars.FIXTURE_PREFIX)')
+          node qualification/sharing/driver.mjs "https://$name.otpanda-qualification.workers.dev/$prefix"
+      - name: Preserve synthetic results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sharing-qualification-results
+          path: qualification/sharing/sharing-result.json
+          retention-days: 2
+  common-horizon:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [sharing]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: otpanda-qualification-once-batch
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - name: Confirm operator admission for this run and stage
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ vars.OTPANDA_QUALIFICATION_SHA }}
+          EXPECTED_RUN: ${{ vars.OTPANDA_QUALIFICATION_RUN }}
+          EXPECTED_STAGE: ${{ vars.OTPANDA_QUALIFICATION_STAGE }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_RUN" =~ ^[0-9]+$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          test "$GITHUB_RUN_ID" = "$EXPECTED_RUN"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$EXPECTED_STAGE" = batch
+          test "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
+          printf 'Qualification intent: run=%s sha=%s account=%s stage=%s name=%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$CLOUDFLARE_ACCOUNT_ID" batch "otpanda-batch-qual-${GITHUB_RUN_ID}"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check actual checkout
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b
+      - run: npm ci --ignore-scripts
+      - name: Free-plan check and live capacity (read-only)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.OTPANDA_QUALIFICATION_ONCE_TOKEN }}
+        run: node qualification/release-gate.mjs
+      - name: Create isolated resources, measure and delete
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.OTPANDA_QUALIFICATION_ONCE_TOKEN }}
+        run: |
+          set -euo pipefail
+          config=qualification/wrangler.json
+          dbid=''
+          deployed=0
+          cleanup_owner=$BASHPID
+          tail_launch_window=0
+          tailpid=''
+          tail_reap_known=0
+          tail_stop_ok=0
+          cleanup_active=0
+          cleanup_interrupted=0
+          record_cleanup_interrupt() {
+            local previous="$cleanup_interrupted"
+            cleanup_interrupted=1
+            if [ "$cleanup_active" = 0 ] && [ "$previous" = 0 ]; then exit "$1"; fi
+          }
+          tail_state() {
+            local row ppid status extra
+            if row=$(ps -o ppid= -o stat= -p "$1" 2>/dev/null); then
+              read -r ppid status extra <<< "$row"
+              if [ "$ppid" != "$cleanup_owner" ] || [ -z "$status" ] || [ -n "$extra" ]; then
+                printf '%s\n' unknown
+              elif [[ "$status" == Z* || "$status" == X* ]]; then
+                printf '%s\n' exited
+              else
+                printf '%s\n' running
+              fi
+            elif [ -r "/proc/$cleanup_owner/stat" ] && [ ! -e "/proc/$1" ]; then
+              # A missing process in the runner's readable PID namespace is affirmative
+              # evidence the PID is no longer running. Bash still has to return its status.
+              printf '%s\n' exited
+            else
+              # Do not confuse failed process inspection, a live PID or unknown ownership with exit.
+              printf '%s\n' unknown
+            fi
+          }
+          stop_tail() {
+            local pid="${tailpid:-}" remaining status=0 forced=0 state
+            if [ "$tail_reap_known" = 1 ]; then [ "$tail_stop_ok" = 1 ]; return; fi
+            if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then return 1; fi
+            case "$(tail_state "$pid")" in
+              running) kill -TERM "$pid" 2>/dev/null || true ;;
+              exited) ;;
+              *) return 1 ;;
+            esac
+            for remaining in 1 2 3 4 5; do
+              state=$(tail_state "$pid")
+              case "$state" in exited) break ;; running) ;; *) return 1 ;; esac
+              if [ "$cleanup_interrupted" = 1 ]; then break; fi
+              sleep 1 || true
+            done
+            state=$(tail_state "$pid")
+            case "$state" in
+              exited) ;;
+              running)
+                kill -KILL "$pid" 2>/dev/null || true
+                forced=1
+                for remaining in 1 2; do
+                  state=$(tail_state "$pid")
+                  case "$state" in exited) break ;; running) ;; *) return 1 ;; esac
+                  sleep 1 || true
+                done
+                ;;
+              *) return 1 ;;
+            esac
+            # An unknown read never falls through to wait, which could block on a live process.
+            [ "$(tail_state "$pid")" = exited ] || return 1
+            wait "$pid" 2>/dev/null || status=$?
+            case "$status" in
+              0|143) tail_reap_known=1 ;;
+              137) if [ "$forced" = 1 ]; then tail_reap_known=1; fi ;;
+            esac
+            if [ "$forced" = 1 ] || [ "$tail_reap_known" != 1 ]; then
+              echo 'Tail process stop could not be confirmed without ambiguity; provider closure unproven.' >&2
+              return 1
+            fi
+            tail_stop_ok=1
+          }
+          cleanup() {
+            cleanup_active=1 result=$?
+            if [ "$BASHPID" != "$cleanup_owner" ]; then return "$result"; fi
+            # Further signals shorten/fail the checkpoint; they must not recurse into EXIT
+            # or skip the exact deletes. A host SIGKILL still requires independent cleanup.
+            cleanup_failed=0
+            local tick
+            set +e
+            # $! can be set between fork and the explicit tailpid assignment. This step
+            # starts no other background task before cleanup, and never uses $! before launch.
+            if [ "$tail_launch_window" = 1 ] && [ -z "$tailpid" ]; then tailpid=${!:-}; fi
+            if [ -n "$tailpid" ] || [ "$tail_launch_window" = 1 ]; then
+              stop_tail || cleanup_failed=1
+              if [ "$tail_stop_ok" = 1 ] && [ "$cleanup_interrupted" = 0 ]; then
+                printf 'Tail process reaped; independent read window open: worker=%s seconds=90 utc=%s\n' "$name" "$(date -u +%FT%TZ)"
+                for ((tick=0;tick<90;tick++)); do
+                  if [ "$cleanup_interrupted" = 1 ]; then break; fi
+                  sleep 1 || { cleanup_failed=1; break; }
+                done
+                if [ "$tick" != 90 ] || [ "$cleanup_interrupted" = 1 ]; then
+                  cleanup_failed=1
+                  printf 'Independent read window interrupted; closure not proven: worker=%s\n' "$name" >&2
+                else
+                  printf 'Independent read window closed: worker=%s utc=%s\n' "$name" "$(date -u +%FT%TZ)"
+                fi
+              else
+                cleanup_failed=1
+                printf 'Tail closure unproven; performing exact cleanup: worker=%s\n' "$name" >&2
+              fi
+            fi
+            if [ "$deployed" = 1 ]; then
+              timeout --foreground --kill-after=2s 15s node qualification/delete-worker.mjs || cleanup_failed=1
+            fi
+            if [ -n "$dbid" ]; then
+              QUALIFICATION_CONFIG="$config" timeout --foreground --kill-after=2s 15s node qualification/transfer/delete-database.mjs "$dbid" || cleanup_failed=1
+            fi
+            if [ "$cleanup_interrupted" = 1 ] || [ "$cleanup_failed" != 0 ]; then exit 1; fi
+            exit "$result"
+          }
+          trap cleanup EXIT
+          trap 'record_cleanup_interrupt 130' INT
+          trap 'record_cleanup_interrupt 143' TERM
+          name="otpanda-batch-qual-${GITHUB_RUN_ID}"
+          ./node_modules/.bin/wrangler d1 create "$name" --config "$config" > qualification/database-create.txt
+          dbid=$(node -e 'const fs=require("fs");const x=fs.readFileSync("qualification/database-create.txt","utf8");const m=x.match(/"database_id"\s*:\s*"([0-9a-f-]{36})"/);if(m)process.stdout.write(m[1])')
+          [[ "$dbid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          printf 'Qualification database: name=%s id=%s\n' "$name" "$dbid"
+          node - "$dbid" "$name" <<'JS'
+          const fs=require('fs'),crypto=require('crypto');
+          const p='qualification/wrangler.json',x=JSON.parse(fs.readFileSync(p));
+          x.name='otpanda-batch-qual-'+process.env.GITHUB_RUN_ID;
+          x.vars.FIXTURE_PREFIX='qualification-'+crypto.randomBytes(12).toString('hex');
+          x.d1_databases[0].database_id=process.argv[2];
+          x.d1_databases[0].database_name=process.argv[3];
+          fs.writeFileSync(p,JSON.stringify(x,null,2));
+          JS
+          ./node_modules/.bin/wrangler d1 migrations apply "$name" --remote --config "$config"
+          ./node_modules/.bin/wrangler d1 execute "$name" --remote --config "$config" --file qualification/seed.sql
+          # Set before deploy: cleanup must cover an interrupted successful upload.
+          deployed=1
+          ./node_modules/.bin/wrangler deploy --config "$config"
+          printf 'Qualification Worker upload acknowledged: name=%s\n' "$name"
+          tail_launch_window=1
+          ./node_modules/.bin/wrangler tail --config "$config" --format json > qualification/tail.jsonl 2> qualification/tail-errors.txt &
+          tailpid=$!
+          sleep 12
+          prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/wrangler.json")).vars.FIXTURE_PREFIX)')
+          worker=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/wrangler.json")).name)')
+          base="https://$worker.otpanda-qualification.workers.dev/$prefix"
+          node qualification/driver.mjs "$base"
+          dart qualification/client-http.dart "$base"
+          echo 'Fixture measurement finished. Logs captured, cleaning up.'
+          sleep 8
+          stop_tail
+          node qualification/check-cpu.mjs > qualification/cpu-original.txt 2>&1
+          sha256sum qualification/{tail.jsonl,batch-result.json,dart-result.json}
+      - name: Cross-check original CPU evidence and produce minimized replay witness
+        if: always()
+        run: node qualification/cpu-replay-witness.mjs
+      - name: Preserve minimized CPU replay witness only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: isolated-qualification-cpu-replay
+          path: qualification/cpu-replay-witness.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Summarize correlated Tail evidence without exporting raw logs
+        if: always()
+        continue-on-error: true
+        run: node qualification/common-horizon-diagnostics.mjs
+      - name: Preserve synthetic aggregate results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: isolated-qualification-results
+          path: qualification/common-horizon-diagnostics-result.json
+          retention-days: 2
+  transfer:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [common-horizon]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: otpanda-qualification-once-transfer
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - name: Confirm operator admission for this run and stage
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ vars.OTPANDA_QUALIFICATION_SHA }}
+          EXPECTED_RUN: ${{ vars.OTPANDA_QUALIFICATION_RUN }}
+          EXPECTED_STAGE: ${{ vars.OTPANDA_QUALIFICATION_STAGE }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_RUN" =~ ^[0-9]+$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          test "$GITHUB_RUN_ID" = "$EXPECTED_RUN"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$EXPECTED_STAGE" = transfer
+          test "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
+          printf 'Qualification intent: run=%s sha=%s account=%s stage=%s name=%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$CLOUDFLARE_ACCOUNT_ID" transfer "otpanda-transfer-qual-${GITHUB_RUN_ID}"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check actual checkout
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - name: Free-plan check and live capacity (read-only)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.OTPANDA_QUALIFICATION_ONCE_TOKEN }}
+        run: node qualification/release-gate.mjs
+      - name: Create isolated resources, run checks and delete
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.OTPANDA_QUALIFICATION_ONCE_TOKEN }}
+          SUITE: transfer
+        run: |
+          set -euo pipefail
+          case "$SUITE" in transfer|seed-sync|seed-sync-upgrade) ;; *) echo 'unknown suite'; exit 1;; esac
+          dir="qualification/$SUITE"
+          config="$dir/wrangler.json"
+          name="otpanda-${SUITE}-qual-${GITHUB_RUN_ID}"
+          dbid=''
+          cleanup_failed=0
+          deployed=0
+          cleanup() {
+            result=$?
+            set +e
+            if [ "$deployed" = 1 ]; then
+              node $dir/delete-worker.mjs || cleanup_failed=1
+            fi
+            if [ -n "$dbid" ]; then
+              node $dir/delete-database.mjs "$dbid" || cleanup_failed=1
+            fi
+            if [ "$cleanup_failed" != 0 ]; then exit 1; fi
+            exit "$result"
+          }
+          trap cleanup EXIT
+          ./node_modules/.bin/wrangler d1 create "$name" --config "$config" > $dir/database-create.txt
+          dbid=$(node -e 'const fs=require("fs");const x=fs.readFileSync(process.argv[1]+"/database-create.txt","utf8");const m=x.match(/"database_id"\s*:\s*"([0-9a-f-]{36})"/);if(m)process.stdout.write(m[1])' "$dir")
+          [[ "$dbid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          printf 'Qualification database: name=%s id=%s\n' "$name" "$dbid"
+          node - "$dbid" "$name" "$dir" <<'JS'
+          const fs=require('fs'),crypto=require('crypto');
+          const p=process.argv[4]+'/wrangler.json',x=JSON.parse(fs.readFileSync(p));
+          x.name=process.argv[3];
+          x.vars.FIXTURE_PREFIX='qualification-'+crypto.randomBytes(12).toString('hex');
+          if(process.argv[4].endsWith('seed-sync-upgrade'))x.vars.FIXTURE_KEY_B64=crypto.randomBytes(32).toString('base64');
+          x.d1_databases[0].database_id=process.argv[2];
+          x.d1_databases[0].database_name=process.argv[3];
+          fs.writeFileSync(p,JSON.stringify(x,null,2));
+          JS
+          if [ "$SUITE" = seed-sync-upgrade ]; then
+            rm -rf "$dir/pre-migrations"; mkdir "$dir/pre-migrations"
+            for f in migrations/*.sql; do if [[ "$(basename "$f")" < 0052 ]]; then cp "$f" "$dir/pre-migrations/"; fi; done
+          fi
+          ./node_modules/.bin/wrangler d1 migrations apply "$name" --remote --config "$config"
+          # Set before deploy so an interrupted upload is still cleaned up.
+          deployed=1
+          ./node_modules/.bin/wrangler deploy --config "$config"
+          printf 'Qualification Worker upload acknowledged: name=%s\n' "$name"
+          sleep 10
+          prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1]+"/wrangler.json")).vars.FIXTURE_PREFIX)' "$dir")
+          base="https://$name.otpanda-qualification.workers.dev/$prefix"
+          if [ "$SUITE" = seed-sync-upgrade ]; then
+            node $dir/driver.mjs "$base" seed-legacy
+            cp migrations/*.sql "$dir/pre-migrations/"
+            ./node_modules/.bin/wrangler d1 migrations apply "$name" --remote --config "$config"
+            node $dir/driver.mjs "$base" verify
+          else
+            node $dir/driver.mjs "$base"
+          fi
+      - name: Preserve synthetic results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: transfer-qualification-results
+          path: qualification/transfer/transfer-result.json
           retention-days: 2
