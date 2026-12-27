@@ -86,7 +86,12 @@ export function createEntryManageHttp({db,sessions,clock=Date.now,native=false}=
     if(moved)return reply({ok:true,deletedAt:moved.deletedAt});
     // 409 only for a zero-change delete on a still-live entry: the caller's own
     // session was live a moment ago and lost a race, so a retry is meaningful.
-    return moved===false?reply({error:'conflict'},409):reply({error:'not_found'},404);
+    if(moved===false)return reply({error:'conflict'},409);
+    // moved===null: the entry left entries between our pre-read and the move, so
+    // this delete or another one succeeded. Answer from the bin with the same
+    // deletedAt, or the offline drain would drop a delete that actually landed.
+    const raced=await db.prepare('SELECT deleted_at AS deletedAt FROM entry_bin WHERE entry_id=?1 AND owner_id=?2 AND deleted_at>?3').bind(body.entryId,viewer.ownerId,cutoff).first();
+    return raced?reply({ok:true,deletedAt:raced.deletedAt}):reply({error:'not_found'},404);
    }
    // Recipient removal also clears their viewer-private winners, so a later
    // re-accept never replays metadata they submitted before removing.
