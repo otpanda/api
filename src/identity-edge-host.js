@@ -24,6 +24,8 @@ const phonePath=p=>p.startsWith('/auth/phone-signin/');
 const corsPath=p=>phonePath(p)||p==='/auth/extension/begin'||p==='/auth/desktop/begin'||((p.startsWith('/auth/google/continue/')||p.startsWith('/auth/google/protection/'))&&!p.endsWith('/complete'))||p.startsWith('/auth/recovery/email/')||p==='/auth/login/verify'||p==='/auth/exchange'||p==='/auth/renew'||p==='/auth/phone-session/logout'||p.startsWith('/v1/');
 const headers=p=>({...securityHeaders,...(corsPath(p)?{'Access-Control-Allow-Origin':APP,'Access-Control-Expose-Headers':'Retry-After',Vary:'Origin'}:{})});
 export const isIdentityPath=p=>methods.has(p);
+// Exposed for the route-agreement test: every path the edge will route, and the methods it allows.
+export const identityRouteMethods=methods;
 const realtimeMethods=new Map([['/auth/realtime/ticket',['POST']],['/auth/realtime',['GET']],['/auth/extension/realtime/ticket',['POST']],['/auth/extension/realtime',['GET']]]);
 // realtime (optional): {edgeAddress, edgeGlobal} are DEDICATED rate-limit bindings for ticket mint and upgrade. They never touch
 // the shared auth pool or the read pool. Absent, the realtime paths do not exist (404) and nothing about the other routes changes.
