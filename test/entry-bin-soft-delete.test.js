@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import{database}from'./sqlite-helper.js';import{AccountIdentityService}from'../src/account-identity.js';import{PasskeySignupService}from'../src/passkey-signup.js';import{DeviceSessionService}from'../src/device-sessions.js';import{authenticator}from'./passkey-fixture.js';
 import{CodeCipher}from'../src/code-cipher.js';import{SourceEntryStore}from'../src/source-entries.js';import{createEntryManageHttp}from'../src/entry-manage-http.js';
+import{EntryAccess}from'../src/entry-access.js';
 import{ENTRY_BIN_TABLES,ENTRY_BIN_EXCLUSIONS,ENTRY_BIN_TTL_MS,purgeEntryBin}from'../src/entry-bin.js';
 const NOW=1800000000000,API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io';
 
@@ -13,7 +14,7 @@ async function fx(){
  const http=createEntryManageHttp({db,sessions,clock:()=>NOW,native:true}),
   run=(path,body,{token=web.access,origin=APP,method='POST'}={})=>http.fetch(new Request(API+'/v1/manage/entry/'+path,{method,headers:{...(origin?{Origin:origin}:{}),Authorization:'Bearer '+token,'Content-Type':'application/json'},...(method==='POST'?{body:JSON.stringify(body)}:{})})),
   sql=db.sqlite;
- return{db,sql,web,entryId,ownerId:account0.ownerId,run,http};
+ return{db,sql,web,entryId,ownerId:account0.ownerId,run,http,store};
 }
 
 // Every table that references entries, straight from the schema, so a future
@@ -89,4 +90,14 @@ test('purge removes only rows older than 48 hours',async()=>{const f=await fx();
  assert.equal(await purgeEntryBin({db:f.db,now:NOW}),1);
  assert.equal(f.sql.prepare('SELECT 1 FROM entry_bin WHERE entry_id=?').get(store2),undefined);
  assert.ok(f.sql.prepare('SELECT 1 FROM entry_bin WHERE entry_id=?').get('fresh'));
+}finally{f.db.sqlite.close();}});
+
+test('the web delete route moves the entry into the bin too, so no route still deletes for good',async()=>{const f=await fx();try{
+ const access=new EntryAccess(f.db,f.store);
+ assert.equal(await access.deleteEntry(f.ownerId,f.entryId,NOW),true);
+ assert.equal(f.sql.prepare('SELECT 1 FROM entries WHERE entry_id=?').get(f.entryId),undefined);
+ assert.equal(f.sql.prepare('SELECT deleted_by FROM entry_bin WHERE entry_id=?').get(f.entryId).deleted_by,'web');
+ assert.equal((await (await f.run('restore',{entryId:f.entryId})).json()).restored,true);
+ assert.equal(f.sql.prepare('SELECT label FROM entries WHERE entry_id=?').get(f.entryId).label,'Target');
+ assert.equal(await access.deleteEntry(f.ownerId,'not-mine',NOW),false);
 }finally{f.db.sqlite.close();}});

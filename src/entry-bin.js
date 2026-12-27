@@ -84,6 +84,27 @@ export function restoreStatements(db, snapshot) {
   return statements;
 }
 
+// Move an entry into the bin. Shared by every owner delete route, so no route can
+// be the one that still deletes for good. Returns {deletedAt}, or null when the
+// entry is not this owner's. The delete is guarded by mutation_revision so a
+// share, token or seed that changes between the snapshot and the delete is never
+// snapshotted stale; a raced pass leaves no bin row behind and tries once more.
+export async function moveEntryToBin(db, { entryId, ownerId, deletedBy, now = Date.now() }) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const row = await db.prepare('SELECT mutation_revision AS revision FROM entries WHERE entry_id=?1 AND owner_id=?2').bind(entryId, ownerId).first();
+    if (!row) return null;
+    const snapshot = await snapshotEntry(db, entryId);
+    if (!snapshot) continue;
+    const result = await db.batch([
+      db.prepare('INSERT INTO entry_bin(entry_id,owner_id,deleted_at,deleted_by,snapshot) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(entry_id) DO UPDATE SET owner_id=excluded.owner_id,deleted_at=excluded.deleted_at,deleted_by=excluded.deleted_by,snapshot=excluded.snapshot').bind(entryId, ownerId, now, deletedBy, JSON.stringify(snapshot)),
+      db.prepare('DELETE FROM entries WHERE entry_id=?1 AND owner_id=?2 AND mutation_revision=?3').bind(entryId, ownerId, row.revision)
+    ]);
+    if (result[1].meta.changes >= 1) return { deletedAt: now };
+    await db.prepare('DELETE FROM entry_bin WHERE entry_id=?1 AND owner_id=?2').bind(entryId, ownerId).run();
+  }
+  return false;
+}
+
 // Cleanup only. Restore and the bin listing enforce the window themselves.
 export async function purgeEntryBin({ db, now = Date.now(), limit = 200 }) {
   const result = await db.prepare(`DELETE FROM entry_bin WHERE entry_id IN (SELECT entry_id FROM entry_bin WHERE deleted_at<=?1 ORDER BY deleted_at LIMIT ?2)`).bind(now - ENTRY_BIN_TTL_MS, limit).run();
