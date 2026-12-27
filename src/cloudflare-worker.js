@@ -2,6 +2,7 @@ import {json} from './sessions.js';
 import {importBrowserKeyring} from './browser-keyring.js';
 import {cleanupIdentity} from './identity-cleanup.js';
 import {runContextCleanup,contextCleanupStatus} from './context-config.js';
+import {purgeEntryBin} from './entry-bin.js';
 
 // Deployment bootstrap only. Authentication intentionally stays unavailable
 // until the separately reviewed cross-origin/passkey protocol is integrated.
@@ -12,7 +13,7 @@ export function createDeploymentWorker() {
     async scheduled(event,env,ctx) {
       if(env?.DEPLOYMENT_STAGE!=='bootstrap'||!env?.DB?.prepare)return;
       // Housekeeping only, no auth routes are enabled. Fixed per-table cap.
-      const work=Promise.all([cleanupIdentity({db:env.DB,limit:100}),runContextCleanup({db:env.DB,env})]);
+      const work=Promise.all([cleanupIdentity({db:env.DB,limit:100}),runContextCleanup({db:env.DB,env}),purgeEntryBin({db:env.DB})]);
       if(ctx?.waitUntil)ctx.waitUntil(work);else await work;
     },
     async fetch(request, env) {
