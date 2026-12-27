@@ -96,7 +96,7 @@ export function createAuthOnlyWorker({fetchImpl=(...args)=>globalThis.fetch(...a
     // expired Recently deleted rows (and their snapshots, which hold TOTP
     // envelopes and shares) must not compete with realtime or the notice mail.
     const work=(async()=>{
-     try{await purgeEntryBin({db:env.DB,clock,limit:ENTRY_BIN_PURGE_BATCH});}
+     try{await purgeEntryBin({db:env.DB,now:clock(),limit:ENTRY_BIN_PURGE_BATCH});}
      catch{console.warn('entry-bin-purge-failed');}
     })();
     if(ctx?.waitUntil)ctx.waitUntil(work);else await work;

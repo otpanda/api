@@ -71,14 +71,22 @@ export function createEntryManageHttp({db,sessions,clock=Date.now,native=false}=
    // The session condition rides inside the write, as before.
    if(url.pathname.endsWith('/delete')){
     const now=args[4],cutoff=now-ENTRY_BIN_TTL_MS;
+    // The route's own pre-read carries the live-session predicate, as it did
+    // before the bin existed. A revoked device must get 404 and must not learn
+    // whether the entry exists, so that decision is never left to the write.
+    const live=await db.prepare(`SELECT mutation_revision AS revision FROM entries WHERE entry_id=?1 AND owner_id=?2 AND ${active}`).bind(...args).first();
+    if(!live){
+     // A repeat delete is idempotent: the app's offline drain retries, and the
+     // second attempt must answer with the same deletedAt, not 404.
+     const binned=await db.prepare('SELECT deleted_at AS deletedAt FROM entry_bin WHERE entry_id=?1 AND owner_id=?2 AND deleted_at>?3').bind(body.entryId,viewer.ownerId,cutoff).first();
+     return binned?reply({ok:true,deletedAt:binned.deletedAt}):reply({error:'not_found'},404);
+    }
     const guardActive=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?4 AND d.owner_id=?2 AND d.generation=?5 AND s.generation=?5 AND d.client_kind='${kind}' AND d.revoked_at IS NULL AND ${MA} AND d.created_at<=?6 AND d.expires_at>?6)`;
     const moved=await moveEntryToBin(db,{entryId:body.entryId,ownerId:viewer.ownerId,deletedBy:viewer.deviceId,now,guard:{sql:` AND ${guardActive}`,args:[viewer.deviceId,viewer.generation,now]}});
     if(moved)return reply({ok:true,deletedAt:moved.deletedAt});
-    if(moved===false)return reply({error:'conflict'},409);
-    // A repeat delete is idempotent: the app's offline drain retries, and the
-    // second attempt must answer with the same deletedAt, not 404.
-    const binned=await db.prepare('SELECT deleted_at AS deletedAt FROM entry_bin WHERE entry_id=?1 AND owner_id=?2 AND deleted_at>?3').bind(body.entryId,viewer.ownerId,cutoff).first();
-    return binned?reply({ok:true,deletedAt:binned.deletedAt}):reply({error:'not_found'},404);
+    // 409 only for a zero-change delete on a still-live entry: the caller's own
+    // session was live a moment ago and lost a race, so a retry is meaningful.
+    return moved===false?reply({error:'conflict'},409):reply({error:'not_found'},404);
    }
    // Recipient removal also clears their viewer-private winners, so a later
    // re-accept never replays metadata they submitted before removing.

@@ -123,7 +123,9 @@ export async function moveEntryToBin(db, { entryId, ownerId, deletedBy, now = Da
     ]);
     if (result[1].meta.changes >= 1) return { deletedAt: now };
     // Our delete did not happen. Remove our bin row only while the entry is still
-    // live: if it is gone, another delete won and its snapshot must survive.
+    // live: if it is gone, another delete won and its snapshot must survive. This
+    // relies on the batch being one transaction (D1 runs a batch atomically), so
+    // the row we remove is the one we just wrote and not a snapshot in flight.
     await db.prepare('DELETE FROM entry_bin WHERE entry_id=?1 AND owner_id=?2 AND EXISTS(SELECT 1 FROM entries WHERE entry_id=?1)').bind(entryId, ownerId).run();
   }
   return false;
