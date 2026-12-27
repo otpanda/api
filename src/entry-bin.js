@@ -51,6 +51,45 @@ export const ENTRY_BIN_EXCLUSIONS = {
   personal_organization: 'no foreign key'
 };
 
+// Every column of every snapshotted table, so the snapshot can be built by SQL
+// inside the same transaction as the delete rather than by reads that could race a
+// writer. A column added to one of these tables has to be added here too;
+// test/entry-bin-soft-delete.test.js compares the snapshot against the live schema
+// and fails when one is missing.
+export const ENTRY_BIN_COLUMNS = {
+  entries: ['entry_id','owner_id','service_id','label','created_at','account_name','mutation_revision','catalog_id','issuer'],
+  assignment_rules: ['rule_id','owner_id','source_id','entry_id','sender','account_hint','created_at'],
+  incoming_codes: ['owner_id','event_id','source_id','entry_id','envelope','received_at','expires_at','assignment','sender_envelope','template_fp'],
+  entry_shares: ['entry_id','recipient_id','allow_automation','created_at','revoked_at'],
+  entry_tokens: ['token_id','token_digest','actor_id','entry_id','client_id','created_at','expires_at','revoked_at'],
+  service_routes: ['route_id','owner_id','service_id','source_id','origin_kind','origin_value','entry_id','account_hint','phrase','created_at','template_fp','saved_template_fp','paused_at'],
+  personal_copy_days: ['viewer_id','entry_id','day','copies'],
+  totp_seeds: ['owner_id','entry_id','envelope','created_at','updated_at','seed_version','algorithm','digits','period','seed_bytes'],
+  access_grant_entries: ['grant_id','entry_id'],
+  machine_profile_entries: ['profile_id','entry_id'],
+  access_invite_entries: ['invite_id','entry_id'],
+  recipient_entry_exclusions: ['recipient_id','entry_id','created_at'],
+  workspace_metadata_winners: ['owner_id','entry_id','field','value','edited_at','device','operation','recorded_at'],
+  recipient_access_generations: ['recipient_id','entry_id','generation'],
+  entry_domain_associations: ['viewer_id','entry_id']
+};
+
+const jsonObject = (columns) =>
+  `json_object(${columns.map(name => `'${name}',${name}`).join(',')})`;
+
+// The snapshot as one SQL expression over the entry being deleted. Each child is a
+// correlated subquery read inside the same statement as the delete, so nothing can
+// be written between the two: there is no window left to miss.
+export function snapshotJsonSql() {
+  const parts = [`'entries',json_array(${jsonObject(ENTRY_BIN_COLUMNS.entries)})`];
+  for (const table of ENTRY_BIN_TABLES) {
+    // json(...) keeps the child array a JSON value; without it json_object would
+    // embed the text and the snapshot would carry strings instead of rows.
+    parts.push(`'${table}',json(COALESCE((SELECT json_group_array(${jsonObject(ENTRY_BIN_COLUMNS[table])}) FROM ${table} WHERE entry_id=?1),'[]'))`);
+  }
+  return `json_object(${parts.join(',')})`;
+}
+
 const COLUMN = /^[A-Za-z0-9_]+$/;
 
 // Read every row the delete will cascade away, while the entry is still there.
@@ -83,6 +122,7 @@ export function restoreStatements(db, snapshot) {
   }
   for (const table of ENTRY_BIN_TABLES) {
     for (const row of snapshot[table] ?? []) {
+      if (!row || typeof row !== 'object') continue;
       const insert = insertFromRow(table, row);
       if (insert) statements.push(db.prepare(insert.sql).bind(...insert.values));
     }
@@ -94,17 +134,12 @@ export function restoreStatements(db, snapshot) {
 // be the one that still deletes for good. Returns {deletedAt}, or null when the
 // entry is not this owner's, or false when a concurrent write beat it.
 //
-// The delete is guarded by mutation_revision. That covers every child whose table
-// bumps the entry revision (machine profiles, machine tokens and the rest of the
-// audience tables, through their triggers). It does NOT cover totp_seeds,
-// service_routes or entry_domain_associations, which write without bumping it, so a
-// write to one of those between the snapshot and the delete is not detected. D1
-// runs the statements of a batch in order on one connection, so that gap is the
-// distance between two statements rather than a request; a row written there would
-// be destroyed by the delete in any case, and for the seed specifically the cost is
-// restoring the previous envelope instead of the new one. Closing it completely
-// needs the snapshot built inside the delete statement itself, which is a follow-up
-// (#253), not something to half-do here.
+// The snapshot and the delete are one transaction. The insert reads the entry and
+// every child row through SQL subqueries (snapshotJsonSql), and both statements
+// carry the same mutation_revision, so a write that lands between the caller's read
+// and this batch makes both no-op instead of snapshotted stale. That closes the gap
+// #253 described: no child table has to bump the revision for the snapshot to be
+// exact, because the snapshot is taken by the delete itself.
 //
 // A failed delete must never remove another writer's snapshot: two deletes racing
 // mean one of them removed the row, and that winner's bin row is the only copy of
@@ -115,10 +150,8 @@ export async function moveEntryToBin(db, { entryId, ownerId, deletedBy, now = Da
   for (let attempt = 0; attempt < 2; attempt++) {
     const row = await db.prepare('SELECT mutation_revision AS revision FROM entries WHERE entry_id=?1 AND owner_id=?2').bind(entryId, ownerId).first();
     if (!row) return null;
-    const snapshot = await snapshotEntry(db, entryId);
-    if (!snapshot) continue;
     const result = await db.batch([
-      db.prepare('INSERT INTO entry_bin(entry_id,owner_id,deleted_at,deleted_by,snapshot) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(entry_id) DO UPDATE SET owner_id=excluded.owner_id,deleted_at=excluded.deleted_at,deleted_by=excluded.deleted_by,snapshot=excluded.snapshot').bind(entryId, ownerId, now, deletedBy, JSON.stringify(snapshot)),
+      db.prepare(`INSERT INTO entry_bin(entry_id,owner_id,deleted_at,deleted_by,snapshot) SELECT ?1,?2,?3,?4,${snapshotJsonSql()} FROM entries WHERE entry_id=?1 AND owner_id=?2 AND mutation_revision=?5 ON CONFLICT(entry_id) DO UPDATE SET owner_id=excluded.owner_id,deleted_at=excluded.deleted_at,deleted_by=excluded.deleted_by,snapshot=excluded.snapshot`).bind(entryId, ownerId, now, deletedBy, row.revision),
       db.prepare(`DELETE FROM entries WHERE entry_id=?1 AND owner_id=?2 AND mutation_revision=?3${guardSql}`).bind(entryId, ownerId, row.revision, ...guardArgs)
     ]);
     if (result[1].meta.changes >= 1) return { deletedAt: now };

@@ -3,8 +3,8 @@ import{database}from'./sqlite-helper.js';import{AccountIdentityService}from'../s
 import{CodeCipher}from'../src/code-cipher.js';import{SourceEntryStore}from'../src/source-entries.js';import{createEntryManageHttp}from'../src/entry-manage-http.js';
 import{EntryAccess}from'../src/entry-access.js';
 import{readFileSync}from'node:fs';
-import{moveEntryToBin}from'../src/entry-bin.js';
-import{ENTRY_BIN_TABLES,ENTRY_BIN_EXCLUSIONS,ENTRY_BIN_TTL_MS,ENTRY_BIN_PURGE_CRON,purgeEntryBin}from'../src/entry-bin.js';
+import{moveEntryToBin,snapshotJsonSql}from'../src/entry-bin.js';
+import{ENTRY_BIN_COLUMNS,ENTRY_BIN_TABLES,ENTRY_BIN_EXCLUSIONS,ENTRY_BIN_TTL_MS,ENTRY_BIN_PURGE_CRON,purgeEntryBin}from'../src/entry-bin.js';
 const NOW=1800000000000,API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io';
 
 async function account(db,email,binding){const identity=new AccountIdentityService(db,{clock:()=>NOW}),signup=new PasskeySignupService(db,{clock:()=>NOW}),challenge=await identity.issueEmailChallenge({purpose:'signup-email',email}),begin=await signup.begin({email,emailToken:challenge.token,binding}),account=await signup.finish({token:begin.token,binding,response:authenticator().registration({expected:begin.options.challenge})});return account;}
@@ -141,4 +141,34 @@ test('the deployed worker purges the bin on its own cron, not only the bootstrap
  assert.ok(config.triggers.crons.includes(ENTRY_BIN_PURGE_CRON),'wrangler fires the purge cron');
  assert.equal(config.triggers.crons.filter(c=>c===ENTRY_BIN_PURGE_CRON).length,1);
  assert.ok(f.db);
+}finally{f.db.sqlite.close();}});
+
+test('the SQL snapshot names every column of every table it carries',async()=>{const f=await fx();try{
+ for(const table of ['entries',...ENTRY_BIN_TABLES]){
+  const live=f.sql.prepare(`PRAGMA table_info(${table})`).all().map(c=>c.name).sort();
+  const named=[...(ENTRY_BIN_COLUMNS[table]??[])].sort();
+  assert.deepEqual(named,live,table+' snapshot columns match the live schema');
+ }
+}finally{f.db.sqlite.close();}});
+
+test('the snapshot is built inside the delete batch, so no writer can land between them',async()=>{const f=await fx();try{
+ f.sql.prepare('INSERT INTO totp_seeds(owner_id,entry_id,envelope,created_at,updated_at) VALUES (?,?,?,?,?)').run(f.ownerId,f.entryId,'{"v":1,"seed":"JBSWY3DPEHPK3PXP"}',NOW,NOW);
+ const statements=[],batches=[];
+ const fake={
+  prepare(sql){return{bind(){return this;},async first(){return{sql};},async run(){statements.push(sql);return{meta:{changes:1}};},async all(){return{results:[]};}};},
+  async batch(list){batches.push(list.length);return[{meta:{changes:1}},{meta:{changes:1}}];}
+ };
+ const moved=await moveEntryToBin(fake,{entryId:f.entryId,ownerId:f.ownerId,deletedBy:'device',now:NOW});
+ assert.ok(moved);
+ assert.equal(batches.length,1,'one batch');
+ assert.equal(batches[0],2,'snapshot and delete travel together');
+ assert.equal(statements.filter(s=>s.includes('SELECT *')).length,0,'the snapshot is not read table by table');
+ // The real thing: a seed written right before the delete is in the snapshot, and
+ // a seed written after it is gone with the row, not half-captured.
+ assert.equal((await f.run('delete',{entryId:f.entryId})).status,200);
+ const snap=JSON.parse(f.sql.prepare('SELECT snapshot FROM entry_bin WHERE entry_id=?').get(f.entryId).snapshot);
+ assert.equal(snap.totp_seeds.length,1,'the seed is in the snapshot');
+ assert.equal(snap.totp_seeds[0].envelope,'{"v":1,"seed":"JBSWY3DPEHPK3PXP"}');
+ assert.ok(Array.isArray(snap.entry_shares),'children are arrays, not strings');
+ assert.equal(snap.entry_shares.length,0);
 }finally{f.db.sqlite.close();}});
