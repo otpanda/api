@@ -8,18 +8,19 @@ const stop=why=>{console.error('Release qualification gate closed: '+why);proces
 const fake=e.CLOUDFLARE_API_TOKEN==='ci-test-fake-token';
 const now=fake&&e.GATE_TEST_NOW?Number(e.GATE_TEST_NOW):Date.now();
 const base=fake&&e.CF_API_BASE?e.CF_API_BASE:'https://api.cloudflare.com/client/v4/';
-// A manual dispatch is allowed only against the separate test account, so qualification can be proven before a release.
-// Explicit event/account matrix: a published release may only ever run against production or the original
-// test account, and the replacement account is reachable only from a hand dispatch. Anything else stops
-// here, before any provider request, whatever RELEASE_PLAN says.
-const releaseRun=e.GITHUB_EVENT_NAME==='release'&&(A===PROD||A===TEST),manualRun=e.GITHUB_EVENT_NAME==='workflow_dispatch'&&(A===TEST||A===QUAL);
+// A manual dispatch is allowed only against a test account, so qualification can be proven before a release.
+// Explicit event/account matrix: a published release may only ever run against production or a test account,
+// and both test accounts are also reachable from a hand dispatch. Anything else stops here, before any
+// provider request, whatever RELEASE_PLAN says.
+const releaseRun=e.GITHUB_EVENT_NAME==='release'&&(A===PROD||A===TEST||A===QUAL),manualRun=e.GITHUB_EVENT_NAME==='workflow_dispatch'&&(A===TEST||A===QUAL);
 if(!(releaseRun||manualRun)||e.GITHUB_RUN_ATTEMPT!=='1')stop('only a first-attempt published release is allowed');
 if(![PROD,TEST,QUAL].includes(A)||!e.CLOUDFLARE_API_TOKEN)stop('account configuration');
 const day=t=>new Date(t).toISOString().slice(0,10);
 if(Date.parse(day(now)+'T00:00:00Z')+86400000-now<600000)stop('daily reset too close');
-// Only the replacement account on a hand dispatch takes the affirmative-plan path;
-// the release path keeps the subscriptions check against the original test account.
-const qualificationOnly=e.GITHUB_EVENT_NAME==='workflow_dispatch'&&A===QUAL;
+// The replacement account always takes the affirmative-plan path: on a hand dispatch and on a published
+// release alike, its plan must be readable and free, with no static RELEASE_PLAN fallback. The original
+// test account and production keep the subscriptions check and the legacy fallback they had.
+const qualificationOnly=(e.GITHUB_EVENT_NAME==='workflow_dispatch'||e.GITHUB_EVENT_NAME==='release')&&A===QUAL;
 const headers={Authorization:'Bearer '+e.CLOUDFLARE_API_TOKEN,'Content-Type':'application/json'};
 async function call(path,body){let r,j;try{r=await fetch(base+path,{method:body?'POST':'GET',headers,...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(20000)});j=await r.json();}catch{stop('live read unavailable');}if(!r.ok||j.success===false||j.errors?.length)stop('live read refused');return j;}
 // Only the exact replacement-account manual candidate uses affirmative Workers plan proof.
