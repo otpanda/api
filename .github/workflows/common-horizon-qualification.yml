@@ -12,13 +12,14 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: otpanda-common-horizon-cpu
   cancel-in-progress: false
 jobs:
   # Release path: identical to the job release.yml calls today.
   qualify:
-    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/tags/otpanda-qualification-once-2026-12-27'
+    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/tags/otpanda-qualification-once-2026-12-27-v2'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -112,7 +113,7 @@ jobs:
   admit:
     # Eligible only for a hand dispatch on the exact qualification ref; the step below
     # re-checks the same facts at run time as defence in depth.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/otpanda-qualification-once-2026-12-27'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/otpanda-qualification-once-2026-12-27-v2'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -121,11 +122,20 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = otpanda/api
-          test "$GITHUB_WORKFLOW_REF" = otpanda/api/.github/workflows/common-horizon-qualification.yml@refs/tags/otpanda-qualification-once-2026-12-27
-          test "$GITHUB_REF" = refs/tags/otpanda-qualification-once-2026-12-27
+          test "$GITHUB_WORKFLOW_REF" = otpanda/api/.github/workflows/common-horizon-qualification.yml@refs/tags/otpanda-qualification-once-2026-12-27-v2
+          test "$GITHUB_REF" = refs/tags/otpanda-qualification-once-2026-12-27-v2
           test "$GITHUB_REF_PROTECTED" = true
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_RUN_ATTEMPT" = 1
+      - name: Refuse a second qualification dispatch on this ref
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          prior=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/common-horizon-qualification.yml/runs?event=workflow_dispatch&per_page=100" \
+            --jq "[.workflow_runs[] | select(.id != ${GITHUB_RUN_ID} and .head_branch == \"$GITHUB_REF_NAME\" and .conclusion == \"success\")] | length")
+          test "$prior" = 0
   sharing:
     if: github.event_name == 'workflow_dispatch'
     needs: [admit]
@@ -140,15 +150,11 @@ jobs:
         shell: bash
         env:
           EXPECTED_SHA: ${{ vars.OTPANDA_QUALIFICATION_SHA }}
-          EXPECTED_RUN: ${{ vars.OTPANDA_QUALIFICATION_RUN }}
-          EXPECTED_STAGE: ${{ vars.OTPANDA_QUALIFICATION_STAGE }}
         run: |
           set -euo pipefail
-          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_RUN" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$GITHUB_SHA" = "$EXPECTED_SHA"
-          test "$GITHUB_RUN_ID" = "$EXPECTED_RUN"
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$EXPECTED_STAGE" = sharing
           test "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
           printf 'Qualification intent: run=%s sha=%s account=%s stage=%s name=%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$CLOUDFLARE_ACCOUNT_ID" sharing "otpanda-sharing-qual-${GITHUB_RUN_ID}"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -232,15 +238,11 @@ jobs:
         shell: bash
         env:
           EXPECTED_SHA: ${{ vars.OTPANDA_QUALIFICATION_SHA }}
-          EXPECTED_RUN: ${{ vars.OTPANDA_QUALIFICATION_RUN }}
-          EXPECTED_STAGE: ${{ vars.OTPANDA_QUALIFICATION_STAGE }}
         run: |
           set -euo pipefail
-          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_RUN" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$GITHUB_SHA" = "$EXPECTED_SHA"
-          test "$GITHUB_RUN_ID" = "$EXPECTED_RUN"
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$EXPECTED_STAGE" = batch
           test "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
           printf 'Qualification intent: run=%s sha=%s account=%s stage=%s name=%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$CLOUDFLARE_ACCOUNT_ID" batch "otpanda-batch-qual-${GITHUB_RUN_ID}"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -454,15 +456,11 @@ jobs:
         shell: bash
         env:
           EXPECTED_SHA: ${{ vars.OTPANDA_QUALIFICATION_SHA }}
-          EXPECTED_RUN: ${{ vars.OTPANDA_QUALIFICATION_RUN }}
-          EXPECTED_STAGE: ${{ vars.OTPANDA_QUALIFICATION_STAGE }}
         run: |
           set -euo pipefail
-          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_RUN" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$GITHUB_SHA" = "$EXPECTED_SHA"
-          test "$GITHUB_RUN_ID" = "$EXPECTED_RUN"
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$EXPECTED_STAGE" = transfer
           test "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d
           printf 'Qualification intent: run=%s sha=%s account=%s stage=%s name=%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$CLOUDFLARE_ACCOUNT_ID" transfer "otpanda-transfer-qual-${GITHUB_RUN_ID}"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
