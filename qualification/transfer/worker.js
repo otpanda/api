@@ -6,6 +6,10 @@ export default {
   async fetch(request, env) {
     const u = new URL(request.url), prefix = '/' + env.FIXTURE_PREFIX;
     if (u.pathname === prefix + '/ready' && request.method === 'GET') return Response.json({synthetic:true, ready:true});
+    // Readiness has to cover the exact route the driver will use: /ready proves the
+    // hostname answers, not that the mutating path is routable yet. A GET on /run is
+    // read-only here and never consumes the run.
+    if (u.pathname === prefix + '/run' && request.method === 'GET') return Response.json({synthetic:true, ready:true, method:'POST'});
     if (u.pathname !== prefix + '/run' || request.method !== 'POST') return new Response(null, { status: 404 });
     if (used) return new Response(null, { status: 409 });
     used = true;

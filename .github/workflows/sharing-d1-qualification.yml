@@ -70,7 +70,7 @@ jobs:
           # Set before deploy so an interrupted upload is still cleaned up.
           deployed=1
           npx wrangler deploy --config "$config"
-          sleep 10
+          sleep 20
           prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/sharing/wrangler.json")).vars.FIXTURE_PREFIX)')
           sub=otpanda-test
           if [ "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d ]; then sub=otpanda-qualification; fi

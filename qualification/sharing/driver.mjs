@@ -35,7 +35,9 @@ const shape = (r, body) => {
 let ready = false, lastReady = 'none';
 for (let n = 0; n < 30; n++) {
   let r;
-  try { r = await fetch(target + '/ready', { redirect: 'manual' }); }
+  // Poll the same path the mutating call uses, with GET, so readiness covers the
+  // route itself and not just the hostname.
+  try { r = await fetch(target + '/run', { redirect: 'manual' }); }
   catch (e) { lastReady = 'threw ' + (e?.message ?? e); }
   if (r) {
     const body = await r.text();
