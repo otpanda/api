@@ -30,6 +30,14 @@ export function createEntryManageHttp({db,sessions,clock=Date.now,native=false}=
   }
   if(request.method!=='POST')return reply({error:'method_not_allowed'},405);
   const viewer=await auth.authenticate(request);if(!viewer)return reply({error:'unauthorized'},401);
+  // A token can outlive its own device session: revoked, expired, or a security
+  // generation bump after the token was minted. Delete and restore answer that
+  // distinctly instead of with the 404 an unknown entry gets, because the app's
+  // offline queue reads a 404 as "the server has no such entry, the intent is
+  // done" and drops a delete it should have retried (app#721). The answer is
+  // about the caller's own session and says nothing about the entry, so a
+  // revoked device still learns nothing about what exists.
+  const sessionLive=now=>db.prepare(`SELECT 1 AS ok FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?1 AND d.owner_id=?2 AND d.generation=?3 AND s.generation=?3 AND d.client_kind='${kind}' AND d.revoked_at IS NULL AND ${MA} AND d.created_at<=?4 AND d.expires_at>?4`).bind(viewer.deviceId,viewer.ownerId,viewer.generation,now).first();
   const ct=request.headers.get('content-type')??'';
   if((android?ct!=='application/json':ct.split(';')[0].trim()!=='application/json')||!request.body)return reply({error:'invalid_request'},400);
   const reader=request.body.getReader(),parts=[];let size=0;
@@ -53,6 +61,7 @@ export function createEntryManageHttp({db,sessions,clock=Date.now,native=false}=
    const rate=await takeRateLimit(db,'entry-remove:'+viewer.ownerId,{now:clock(),limit:30});if(!rate.allowed)return reply({error:'rate_limited'},429,{'Retry-After':String(rate.retryAfter)});
    const active=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?3 AND d.owner_id=?2 AND d.generation=?4 AND s.generation=?4 AND d.client_kind='${kind}' AND d.revoked_at IS NULL AND ${MA} AND d.created_at<=?5 AND d.expires_at>?5)`;
    const args=[body.entryId,viewer.ownerId,viewer.deviceId,viewer.generation,clock()],cutoff=args[4]-ENTRY_BIN_TTL_MS;
+   if(!await sessionLive(args[4]))return reply({error:'session_inactive'},401);
    const binned=await db.prepare(`SELECT snapshot FROM entry_bin WHERE entry_id=?1 AND owner_id=?2 AND deleted_at>?6 AND ${active}`).bind(...args,cutoff).first();
    if(!binned){
     // Restoring a live entry is a no-op, not an error: the caller may have
@@ -74,6 +83,7 @@ export function createEntryManageHttp({db,sessions,clock=Date.now,native=false}=
    // The session condition rides inside the write, as before.
    if(url.pathname.endsWith('/delete')){
     const now=args[4],cutoff=now-ENTRY_BIN_TTL_MS;
+    if(!await sessionLive(now))return reply({error:'session_inactive'},401);
     // The route's own pre-read carries the live-session predicate, as it did
     // before the bin existed. A revoked device must get 404 and must not learn
     // whether the entry exists, so that decision is never left to the write.
