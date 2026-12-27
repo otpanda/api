@@ -12,6 +12,10 @@ import {CodeCipher} from './code-cipher.js';
 import {importBrowserKeyring} from './browser-keyring.js';
 import {createRecoveryNotificationDelivery,createRecoveryMailDelivery} from './recovery-mail-transport.js';
 import {createBrowserWorkerAdapter} from './browser-worker-adapter.js';
+// The entry-management routes come from the handler's own list: a route served there but missing here
+// is answered 404 before anything runs (api#262: entry/bin and entry/restore were unreachable in
+// production while the handler and the edge both knew them).
+import {ENTRY_MANAGE_PATHS} from './entry-manage-http.js';
 import {resolveCloudflareDirectIngress} from './cloudflare-ingress.js';
 import {cleanupIdentity} from './identity-cleanup.js';
 import {drainSome,Budget,CRON_QUERY_MAX,CRON_DELIVERY_MAX,REALTIME_CRON} from './realtime-outbox.js';
@@ -32,7 +36,7 @@ const paths=new Set([...['begin','scan','challenge','decide','status','answer','
  '/auth/signup/app','/auth/signup/start','/auth/signup/email','/auth/signup/begin','/auth/signup/verify','/auth/native/signup/email','/auth/native/signup/begin','/auth/native/signup/finish',
  '/auth/login/start','/auth/login/verify','/auth/login/complete',
  ...['begin','finish','status'].map(p=>'/v1/manage/rule-intent/'+p),'/v1/manage/rules/capabilities','/v1/manage/entry/rules','/v1/manage/entry/rule','/v1/manage/entry/rule/delete','/v1/manage/entry/sources','/v1/manage/unassigned-context',
- ...['begin','finish','status'].map(p=>'/v1/manage/assignment/'+p),...['rename','account','delete','remove'].map(p=>'/v1/manage/entry/'+p),
+ ...['begin','finish','status'].map(p=>'/v1/manage/assignment/'+p),...ENTRY_MANAGE_PATHS,
  '/v1/manage/workspace/bootstrap','/v1/manage/workspace/metadata','/auth/restore','/auth/exchange','/auth/renew','/auth/phone-session/logout','/auth/device/logout','/v1/manage/entries','/v1/manage/active-codes','/v1/manage/unassigned','/v1/manage/sources','/v1/manage/session','/v1/manage/account','/v1/manage/organization','/v1/manage/organization-copy','/v1/manage/passkey/rename','/v1/manage/session/describe','/v1/manage/first-passkey/begin','/v1/manage/first-passkey/finish',
 ]);
 // Dev-mailbox Gmail source. Mounted only while GMAIL_DEV_COLLECTION has its one exact value; otherwise these paths stay 404 as before.

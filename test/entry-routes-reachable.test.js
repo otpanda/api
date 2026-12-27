@@ -52,3 +52,41 @@ test('the bin and restore routes are among them', () => {
   assert.ok(ENTRY_MANAGE_PATHS.includes('/v1/manage/entry/bin'));
   assert.ok(ENTRY_MANAGE_PATHS.includes('/v1/manage/entry/restore'));
 });
+
+// The layer that actually decides in production: the auth-only worker's own top-level route list.
+// api#262 was invisible to every test above this one because that list was a third hand-written copy
+// of the entry routes, and it is the first thing a request meets.
+test('the deployed worker route list admits every entry-management route', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { default: worker } = await import('../src/auth-only-worker.js');
+  const { database } = await import('./sqlite-helper.js');
+  const crypto = await import('node:crypto');
+  const cfg = JSON.parse(readFileSync('wrangler.jsonc', 'utf8').replace(/^\s*\/\/.*$/gm, ''));
+  const key = crypto.randomBytes(32).toString('base64url');
+  const env = {
+    ...cfg.vars,
+    DEPLOYMENT_STAGE: 'auth-only',
+    DB: database(),
+    ENCRYPTION_KEYRING: JSON.stringify([{ id: 'k1', key }]),
+    ACTIVE_KEY_ID: 'k1',
+    CONTEXT_DIGEST_SECRET: key,
+    CONTEXT_DIGEST_KEYRING: JSON.stringify([{ id: 'k1', key }]),
+    ...Object.fromEntries(['SIGNUP_ADDRESS_LIMIT', 'SIGNUP_GLOBAL_LIMIT', 'SIGNUP_VERIFY_ADDRESS_LIMIT', 'SIGNUP_VERIFY_GLOBAL_LIMIT', 'IDENTITY_ADDRESS_LIMIT', 'IDENTITY_AUTH_GLOBAL_LIMIT', 'IDENTITY_READ_GLOBAL_LIMIT'].map(k => [k, yes])),
+  };
+  try {
+    for (const path of ENTRY_MANAGE_PATHS) {
+      const response = await worker.fetch(new Request(API + path, {
+        method: 'POST',
+        headers: { Origin: APP, Authorization: 'Bearer not-a-real-token', 'Content-Type': 'application/json' },
+        body: '{}',
+      }), env, {});
+      // 401 when the isolate is configured, 503 when setup is incomplete: either way it was routed.
+      // 404 is the router refusing the path before anything runs, which is the bug this pins.
+      assert.notEqual(response.status, 404, path + ' is not in the deployed route list');
+    }
+    const unknown = await worker.fetch(new Request(API + '/v1/manage/not-a-route', {
+      method: 'POST', headers: { Origin: APP, 'Content-Type': 'application/json' }, body: '{}',
+    }), env, {});
+    assert.equal(unknown.status, 404, 'an unknown path still 404s, so the check above is not vacuous');
+  } finally { env.DB.sqlite.close(); }
+});
