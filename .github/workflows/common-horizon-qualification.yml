@@ -92,6 +92,23 @@ jobs:
           sub=otpanda-test
           if [ "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d ]; then sub=otpanda-qualification; fi
           base="https://$worker.$sub.workers.dev/$prefix"
+          # A workers.dev hostname can lag the upload by more than a fixed sleep, and a
+          # request that arrives first gets Cloudflare's HTML 404 rather than the app's
+          # JSON. That looked like a failing code path in v0.1.64 and v0.1.66 when it was
+          # only an unfinished deployment. Wait for the deployment to answer instead.
+          ready=0
+          started=$(date +%s)
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base/health" || true)
+            case "$code" in
+              404|000|"") sleep 3 ;;
+              *) ready=1; echo "Scratch worker answered after $(( $(date +%s) - started ))s (HTTP $code)"; break ;;
+            esac
+          done
+          if [ "$ready" != 1 ]; then
+            echo '::error::The scratch worker never answered after the deploy; the qualification did not run.'
+            exit 1
+          fi
           node qualification/driver.mjs "$base"
           dart qualification/client-http.dart "$base"
           echo 'Fixture measurement finished. Logs captured, cleaning up.'
