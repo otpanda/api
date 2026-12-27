@@ -9,7 +9,11 @@ const fake=e.CLOUDFLARE_API_TOKEN==='ci-test-fake-token';
 const now=fake&&e.GATE_TEST_NOW?Number(e.GATE_TEST_NOW):Date.now();
 const base=fake&&e.CF_API_BASE?e.CF_API_BASE:'https://api.cloudflare.com/client/v4/';
 // A manual dispatch is allowed only against the separate test account, so qualification can be proven before a release.
-if(!(e.GITHUB_EVENT_NAME==='release'||(e.GITHUB_EVENT_NAME==='workflow_dispatch'&&(e.CLOUDFLARE_ACCOUNT_ID===TEST||e.CLOUDFLARE_ACCOUNT_ID===QUAL)))||e.GITHUB_RUN_ATTEMPT!=='1')stop('only a first-attempt published release is allowed');
+// Explicit event/account matrix: a published release may only ever run against production or the original
+// test account, and the replacement account is reachable only from a hand dispatch. Anything else stops
+// here, before any provider request, whatever RELEASE_PLAN says.
+const releaseRun=e.GITHUB_EVENT_NAME==='release'&&(A===PROD||A===TEST),manualRun=e.GITHUB_EVENT_NAME==='workflow_dispatch'&&(A===TEST||A===QUAL);
+if(!(releaseRun||manualRun)||e.GITHUB_RUN_ATTEMPT!=='1')stop('only a first-attempt published release is allowed');
 if(![PROD,TEST,QUAL].includes(A)||!e.CLOUDFLARE_API_TOKEN)stop('account configuration');
 const day=t=>new Date(t).toISOString().slice(0,10);
 if(Date.parse(day(now)+'T00:00:00Z')+86400000-now<600000)stop('daily reset too close');

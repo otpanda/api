@@ -1,6 +1,8 @@
-name: OTPanda qualification only (one authorized run)
-# Candidate-only workflow. It deliberately has no workflow_call or release event.
-# Dispatch targets this already-registered workflow path from the protected qualification ref.
+name: OTPanda qualification (release call, plus one authorized hand dispatch)
+# Two entry paths in one file. release.yml calls this workflow through workflow_call and the
+# `qualify` job below keeps exactly the behaviour it has today, on the original test account.
+# A hand dispatch from the protected qualification tag runs the one-shot replacement-account
+# stages; they are unreachable from a release-triggered call.
 on:
   # The release path still calls this workflow from release.yml, unchanged, and
   # must keep qualifying exactly as it does today. A hand dispatch from the
@@ -108,7 +110,9 @@ jobs:
           retention-days: 2
 
   admit:
-    if: github.event_name == 'workflow_dispatch'
+    # Eligible only for a hand dispatch on the exact qualification ref; the step below
+    # re-checks the same facts at run time as defence in depth.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/otpanda-qualification-once-2026-12-27'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -276,31 +280,57 @@ jobs:
             cleanup_interrupted=1
             if [ "$cleanup_active" = 0 ] && [ "$previous" = 0 ]; then exit "$1"; fi
           }
-          tail_owned() {
-            local ppid
-            ppid=$(ps -o ppid= -p "$1" 2>/dev/null) || return 1
-            [[ "${ppid//[[:space:]]/}" = "$cleanup_owner" ]]
+          tail_state() {
+            local row ppid status extra
+            if row=$(ps -o ppid= -o stat= -p "$1" 2>/dev/null); then
+              read -r ppid status extra <<< "$row"
+              if [ "$ppid" != "$cleanup_owner" ] || [ -z "$status" ] || [ -n "$extra" ]; then
+                printf '%s\n' unknown
+              elif [[ "$status" == Z* || "$status" == X* ]]; then
+                printf '%s\n' exited
+              else
+                printf '%s\n' running
+              fi
+            elif [ -r "/proc/$cleanup_owner/stat" ] && [ ! -e "/proc/$1" ]; then
+              # A missing process in the runner's readable PID namespace is affirmative
+              # evidence the PID is no longer running. Bash still has to return its status.
+              printf '%s\n' exited
+            else
+              # Do not confuse failed process inspection, a live PID or unknown ownership with exit.
+              printf '%s\n' unknown
+            fi
           }
           stop_tail() {
-            local pid="${tailpid:-}" remaining status=0 forced=0
+            local pid="${tailpid:-}" remaining status=0 forced=0 state
             if [ "$tail_reap_known" = 1 ]; then [ "$tail_stop_ok" = 1 ]; return; fi
             if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then return 1; fi
-            if tail_owned "$pid"; then kill -TERM "$pid" 2>/dev/null || true; fi
+            case "$(tail_state "$pid")" in
+              running) kill -TERM "$pid" 2>/dev/null || true ;;
+              exited) ;;
+              *) return 1 ;;
+            esac
             for remaining in 1 2 3 4 5; do
-              if ! tail_owned "$pid" || [ "$cleanup_interrupted" = 1 ]; then break; fi
+              state=$(tail_state "$pid")
+              case "$state" in exited) break ;; running) ;; *) return 1 ;; esac
+              if [ "$cleanup_interrupted" = 1 ]; then break; fi
               sleep 1 || true
             done
-            if tail_owned "$pid"; then
-              kill -KILL "$pid" 2>/dev/null || true
-              forced=1
-              # Give the kernel a bounded moment to reap after the forced stop.
-              for remaining in 1 2; do
-                if ! tail_owned "$pid"; then break; fi
-                sleep 1 || true
-              done
-            fi
-            # Don't block indefinitely or accept an interrupted/unknown wait as positive.
-            if tail_owned "$pid"; then return 1; fi
+            state=$(tail_state "$pid")
+            case "$state" in
+              exited) ;;
+              running)
+                kill -KILL "$pid" 2>/dev/null || true
+                forced=1
+                for remaining in 1 2; do
+                  state=$(tail_state "$pid")
+                  case "$state" in exited) break ;; running) ;; *) return 1 ;; esac
+                  sleep 1 || true
+                done
+                ;;
+              *) return 1 ;;
+            esac
+            # An unknown read never falls through to wait, which could block on a live process.
+            [ "$(tail_state "$pid")" = exited ] || return 1
             wait "$pid" 2>/dev/null || status=$?
             case "$status" in
               0|143) tail_reap_known=1 ;;
