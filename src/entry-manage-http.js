@@ -1,7 +1,7 @@
 import {json,takeRateLimit} from './sessions.js';
 import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
 import {createDeviceSessionAuth} from './device-session-auth.js';
-import {ENTRY_BIN_TTL_MS,snapshotEntry,restoreStatements} from './entry-bin.js';
+import {ENTRY_BIN_TTL_MS,moveEntryToBin,restoreStatements} from './entry-bin.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',cors={'Access-Control-Allow-Origin':APP,Vary:'Origin'},ID=/^[A-Za-z0-9_-]{1,128}$/;
 const PATHS=new Set(['/v1/manage/entry/rename','/v1/manage/entry/account','/v1/manage/entry/delete','/v1/manage/entry/remove','/v1/manage/entry/restore','/v1/manage/entry/bin']);
 // Owner rename/account/delete and recipient-only remove. Delete and remove take {entryId}.
@@ -40,7 +40,7 @@ export function createEntryManageHttp({db,sessions,clock=Date.now,native=false}=
    const rate=await takeRateLimit(db,'entry-remove:'+viewer.ownerId,{now:clock(),limit:30});if(!rate.allowed)return reply({error:'rate_limited'},429,{'Retry-After':String(rate.retryAfter)});
    const active=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?3 AND d.owner_id=?2 AND d.generation=?4 AND s.generation=?4 AND d.client_kind='${kind}' AND d.revoked_at IS NULL AND ${MA} AND d.created_at<=?5 AND d.expires_at>?5)`;
    const now=clock(),cutoff=now-ENTRY_BIN_TTL_MS;
-   const rows=await db.prepare(`SELECT entry_id AS entryId,json_extract(snapshot,'$.entries[0].label') AS label,deleted_at AS deletedAt FROM entry_bin WHERE owner_id=?2 AND deleted_at>?6 AND ${active} ORDER BY deleted_at DESC,entry_id LIMIT 100`).bind(null,viewer.ownerId,viewer.deviceId,viewer.generation,now,cutoff).all();
+   const rows=await db.prepare(`SELECT entry_id AS entryId,json_extract(snapshot,'$.entries[0].label') AS label,deleted_at AS deletedAt FROM entry_bin WHERE owner_id=?2 AND deleted_at>?6 AND ${active} ORDER BY deleted_at DESC,entry_id LIMIT 500`).bind(null,viewer.ownerId,viewer.deviceId,viewer.generation,now,cutoff).all();
    return reply({entries:(rows.results??[]).map(r=>({entryId:r.entryId,label:r.label,deletedAt:r.deletedAt,expiresAt:r.deletedAt+ENTRY_BIN_TTL_MS}))});
   }
   // Restore from the bin. The 48-hour window is enforced here as well as in the
@@ -67,32 +67,18 @@ export function createEntryManageHttp({db,sessions,clock=Date.now,native=false}=
    const active=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?3 AND d.owner_id=?2 AND d.generation=?4 AND s.generation=?4 AND d.client_kind='${kind}' AND d.revoked_at IS NULL AND ${MA} AND d.created_at<=?5 AND d.expires_at>?5)`;
    const args=[body.entryId,viewer.ownerId,viewer.deviceId,viewer.generation,clock()];
    // Owner delete is a 48-hour move, not a removal: the entry leaves every list
-   // at once (it is no longer in entries, so no read can find it) and waits in
-   // entry_bin with everything the cascade would have destroyed. The delete is
-   // guarded by mutation_revision, so a share, token or seed that changes between
-   // the snapshot and the delete is never snapshotted stale: the pass retries.
+   // at once and waits in entry_bin with everything the cascade would destroy.
+   // The session condition rides inside the write, as before.
    if(url.pathname.endsWith('/delete')){
     const now=args[4],cutoff=now-ENTRY_BIN_TTL_MS;
-    for(let attempt=0;attempt<2;attempt++){
-     const row=await db.prepare(`SELECT mutation_revision AS revision FROM entries WHERE entry_id=?1 AND owner_id=?2 AND ${active}`).bind(...args).first();
-     if(!row){
-      // A repeat delete is idempotent: the app's offline drain retries, and the
-      // second attempt must answer with the same deletedAt, not 404.
-      const binned=await db.prepare('SELECT deleted_at AS deletedAt FROM entry_bin WHERE entry_id=?1 AND owner_id=?2 AND deleted_at>?3').bind(body.entryId,viewer.ownerId,cutoff).first();
-      return binned?reply({ok:true,deletedAt:binned.deletedAt}):reply({error:'not_found'},404);
-     }
-     const snapshot=await snapshotEntry(db,body.entryId);
-     if(!snapshot)continue;
-     const result=await db.batch([
-      db.prepare('INSERT INTO entry_bin(entry_id,owner_id,deleted_at,deleted_by,snapshot) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(entry_id) DO UPDATE SET owner_id=excluded.owner_id,deleted_at=excluded.deleted_at,deleted_by=excluded.deleted_by,snapshot=excluded.snapshot').bind(body.entryId,viewer.ownerId,now,viewer.deviceId,JSON.stringify(snapshot)),
-      db.prepare(`DELETE FROM entries WHERE entry_id=?1 AND owner_id=?2 AND mutation_revision=?6 AND ${active}`).bind(...args,row.revision)
-     ]);
-     if(result[1].meta.changes>=1)return reply({ok:true,deletedAt:now});
-     // The entry changed under us, so the snapshot may be stale. Drop it and try
-     // once more; never leave a bin row behind for an entry that still exists.
-     await db.prepare('DELETE FROM entry_bin WHERE entry_id=?1 AND owner_id=?2').bind(body.entryId,viewer.ownerId).run();
-    }
-    return reply({error:'conflict'},409);
+    const guardActive=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?4 AND d.owner_id=?2 AND d.generation=?5 AND s.generation=?5 AND d.client_kind='${kind}' AND d.revoked_at IS NULL AND ${MA} AND d.created_at<=?6 AND d.expires_at>?6)`;
+    const moved=await moveEntryToBin(db,{entryId:body.entryId,ownerId:viewer.ownerId,deletedBy:viewer.deviceId,now,guard:{sql:` AND ${guardActive}`,args:[viewer.deviceId,viewer.generation,now]}});
+    if(moved)return reply({ok:true,deletedAt:moved.deletedAt});
+    if(moved===false)return reply({error:'conflict'},409);
+    // A repeat delete is idempotent: the app's offline drain retries, and the
+    // second attempt must answer with the same deletedAt, not 404.
+    const binned=await db.prepare('SELECT deleted_at AS deletedAt FROM entry_bin WHERE entry_id=?1 AND owner_id=?2 AND deleted_at>?3').bind(body.entryId,viewer.ownerId,cutoff).first();
+    return binned?reply({ok:true,deletedAt:binned.deletedAt}):reply({error:'not_found'},404);
    }
    // Recipient removal also clears their viewer-private winners, so a later
    // re-accept never replays metadata they submitted before removing.

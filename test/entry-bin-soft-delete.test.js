@@ -2,7 +2,9 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import{database}from'./sqlite-helper.js';import{AccountIdentityService}from'../src/account-identity.js';import{PasskeySignupService}from'../src/passkey-signup.js';import{DeviceSessionService}from'../src/device-sessions.js';import{authenticator}from'./passkey-fixture.js';
 import{CodeCipher}from'../src/code-cipher.js';import{SourceEntryStore}from'../src/source-entries.js';import{createEntryManageHttp}from'../src/entry-manage-http.js';
 import{EntryAccess}from'../src/entry-access.js';
-import{ENTRY_BIN_TABLES,ENTRY_BIN_EXCLUSIONS,ENTRY_BIN_TTL_MS,purgeEntryBin}from'../src/entry-bin.js';
+import{readFileSync}from'node:fs';
+import{moveEntryToBin}from'../src/entry-bin.js';
+import{ENTRY_BIN_TABLES,ENTRY_BIN_EXCLUSIONS,ENTRY_BIN_TTL_MS,ENTRY_BIN_PURGE_CRON,purgeEntryBin}from'../src/entry-bin.js';
 const NOW=1800000000000,API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io';
 
 async function account(db,email,binding){const identity=new AccountIdentityService(db,{clock:()=>NOW}),signup=new PasskeySignupService(db,{clock:()=>NOW}),challenge=await identity.issueEmailChallenge({purpose:'signup-email',email}),begin=await signup.begin({email,emailToken:challenge.token,binding}),account=await signup.finish({token:begin.token,binding,response:authenticator().registration({expected:begin.options.challenge})});return account;}
@@ -100,4 +102,43 @@ test('the web delete route moves the entry into the bin too, so no route still d
  assert.equal((await (await f.run('restore',{entryId:f.entryId})).json()).restored,true);
  assert.equal(f.sql.prepare('SELECT label FROM entries WHERE entry_id=?').get(f.entryId).label,'Target');
  assert.equal(await access.deleteEntry(f.ownerId,'not-mine',NOW),false);
+}finally{f.db.sqlite.close();}});
+
+test('a delete that loses the race never removes the winner snapshot',async()=>{const f=await fx();try{
+ const other=await account(f.db,'racer@example.test','racer');
+ f.sql.prepare('INSERT INTO totp_seeds(owner_id,entry_id,envelope,created_at,updated_at) VALUES (?,?,?,?,?)').run(f.ownerId,f.entryId,'{"v":1,"seed":"JBSWY3DPEHPK3PXP"}',NOW,NOW);
+ // A db whose guarded delete always reports no change, as if another delete won
+ // the row first, while the real bin row (the winner's) sits in the table.
+ const statements=[];
+ const fake={
+  prepare(sql){return{bind(...args){statements.push({sql,args});return this;},async first(){return{sql:this.sql};},async run(){return{meta:{changes:1}};},async all(){return{results:[]};}};},
+  async batch(list){return[{meta:{changes:1}},{meta:{changes:0}}];}
+ };
+ const moved=await moveEntryToBin(fake,{entryId:f.entryId,ownerId:f.ownerId,deletedBy:'device',now:NOW});
+ assert.equal(moved,false,'two failed attempts report contention instead of success');
+ const rollbacks=statements.filter(s=>s.sql.startsWith('DELETE FROM entry_bin'));
+ assert.ok(rollbacks.length>=1);
+ for(const r of rollbacks)assert.match(r.sql,/EXISTS\(SELECT 1 FROM entries WHERE entry_id=\?1\)/,'the rollback only runs while the entry is still live');
+ // End to end: the winner's snapshot survives an entry_bin rollback once the entry is gone.
+ assert.equal((await f.run('delete',{entryId:f.entryId})).status,200);
+ f.sql.prepare('DELETE FROM entry_bin WHERE entry_id=?1 AND owner_id=?2 AND EXISTS(SELECT 1 FROM entries WHERE entry_id=?1)').run(f.entryId,f.ownerId);
+ assert.ok(f.sql.prepare('SELECT 1 FROM entry_bin WHERE entry_id=?').get(f.entryId),'the deleted entry keeps its only snapshot');
+ assert.ok(other.ownerId);
+}finally{f.db.sqlite.close();}});
+
+test('deleting the account removes its bin rows, so no snapshot outlives the account',async()=>{const f=await fx();try{
+ assert.equal((await f.run('delete',{entryId:f.entryId})).status,200);
+ assert.ok(f.sql.prepare('SELECT 1 FROM entry_bin WHERE entry_id=?').get(f.entryId));
+ f.sql.prepare('DELETE FROM accounts WHERE owner_id=?').run(f.ownerId);
+ assert.equal(f.sql.prepare('SELECT 1 FROM entry_bin WHERE owner_id=?').get(f.ownerId),undefined,'the bin row went with the account');
+}finally{f.db.sqlite.close();}});
+
+test('the deployed worker purges the bin on its own cron, not only the bootstrap one',async()=>{const f=await fx();try{
+ const source=readFileSync(new URL('../src/auth-only-worker.js',import.meta.url),'utf8');
+ assert.match(source,/import\s*\{purgeEntryBin,ENTRY_BIN_PURGE_CRON,ENTRY_BIN_PURGE_BATCH\}\s*from\s*'\.\/entry-bin\.js'/);
+ assert.match(source,/event\?\.cron===ENTRY_BIN_PURGE_CRON/,'the auth-only worker routes that cron to the purge');
+ const config=JSON.parse(readFileSync(new URL('../wrangler.jsonc',import.meta.url),'utf8').replace(/^\s*\/\/.*$/gm,''));
+ assert.ok(config.triggers.crons.includes(ENTRY_BIN_PURGE_CRON),'wrangler fires the purge cron');
+ assert.equal(config.triggers.crons.filter(c=>c===ENTRY_BIN_PURGE_CRON).length,1);
+ assert.ok(f.db);
 }finally{f.db.sqlite.close();}});

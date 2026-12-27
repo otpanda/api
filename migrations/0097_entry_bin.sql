@@ -13,7 +13,7 @@
 --   {"entries":[{...}],"entry_shares":[{...}],...}
 CREATE TABLE IF NOT EXISTS entry_bin (
   entry_id TEXT PRIMARY KEY,
-  owner_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES accounts(owner_id) ON DELETE CASCADE,
   deleted_at INTEGER NOT NULL CHECK(deleted_at >= 0),
   deleted_by TEXT NOT NULL,
   snapshot TEXT NOT NULL CHECK(json_valid(snapshot))
