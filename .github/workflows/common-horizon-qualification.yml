@@ -18,7 +18,7 @@ concurrency:
 jobs:
   # Release path: identical to the job release.yml calls today.
   qualify:
-    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/tags/otpanda-qualification-once-2026-12-27-v2'
+    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/tags/otpanda-qualification-once-2026-12-27-v3'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -112,7 +112,7 @@ jobs:
   admit:
     # Eligible only for a hand dispatch on the exact qualification ref; the step below
     # re-checks the same facts at run time as defence in depth.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/otpanda-qualification-once-2026-12-27-v2'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/otpanda-qualification-once-2026-12-27-v3'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -121,8 +121,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = otpanda/api
-          test "$GITHUB_WORKFLOW_REF" = otpanda/api/.github/workflows/common-horizon-qualification.yml@refs/tags/otpanda-qualification-once-2026-12-27-v2
-          test "$GITHUB_REF" = refs/tags/otpanda-qualification-once-2026-12-27-v2
+          test "$GITHUB_WORKFLOW_REF" = otpanda/api/.github/workflows/common-horizon-qualification.yml@refs/tags/otpanda-qualification-once-2026-12-27-v3
+          test "$GITHUB_REF" = refs/tags/otpanda-qualification-once-2026-12-27-v3
           test "$GITHUB_REF_PROTECTED" = true
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_RUN_ATTEMPT" = 1
