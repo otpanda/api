@@ -1,3 +1,4 @@
+import {moveEntryToBin} from './entry-bin.js';
 // Authorization always consults current ownership and membership. A token
 // must never cache a sharing decision, including allow_automation.
 export class EntryAccess {
@@ -59,7 +60,10 @@ export class EntryAccess {
     ]);
     return r[0].meta.changes>=1||r[2].meta.changes>=1;
   }
-  async deleteEntry(actorId,entryId) {
-    const r=await this.db.prepare('DELETE FROM entries WHERE entry_id = ?1 AND owner_id = ?2').bind(entryId,actorId).run();return r.meta.changes>=1;
+  async deleteEntry(actorId,entryId,now=Date.now()) {
+    // Not a removal: the entry moves to the 48-hour bin, so a delete from the web
+    // app is as recoverable as one from the phone. This route used to delete for
+    // good, which would have made the user's undo promise a half-truth.
+    const moved=await moveEntryToBin(this.db,{entryId,ownerId:actorId,deletedBy:'web',now});return Boolean(moved);
   }
 }

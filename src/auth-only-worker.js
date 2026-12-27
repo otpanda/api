@@ -15,6 +15,7 @@ import {createBrowserWorkerAdapter} from './browser-worker-adapter.js';
 import {resolveCloudflareDirectIngress} from './cloudflare-ingress.js';
 import {cleanupIdentity} from './identity-cleanup.js';
 import {drainSome,Budget,CRON_QUERY_MAX,CRON_DELIVERY_MAX,REALTIME_CRON} from './realtime-outbox.js';
+import {purgeEntryBin,ENTRY_BIN_PURGE_CRON,ENTRY_BIN_PURGE_BATCH} from './entry-bin.js';
 import {hubDeliver} from './realtime-hub.js';
 export {RealtimeHub} from './realtime-hub.js';
 import {realtimeConfiguration} from './browser-worker-adapter.js';
@@ -90,6 +91,17 @@ export function createAuthOnlyWorker({fetchImpl=(...args)=>globalThis.fetch(...a
  }
   async function schedule(event,env,ctx) {
    if(env?.DEPLOYMENT_STAGE!=='auth-only'||!env.DB?.prepare)return;
+   if(event?.cron===ENTRY_BIN_PURGE_CRON){
+    // A separate invocation with its own 50 query allowance: the hourly purge of
+    // expired Recently deleted rows (and their snapshots, which hold TOTP
+    // envelopes and shares) must not compete with realtime or the notice mail.
+    const work=(async()=>{
+     try{await purgeEntryBin({db:env.DB,now:clock(),limit:ENTRY_BIN_PURGE_BATCH});}
+     catch{console.warn('entry-bin-purge-failed');}
+    })();
+    if(ctx?.waitUntil)ctx.waitUntil(work);else await work;
+    return;
+   }
    if(event?.cron===SEED_SYNC_NOTICE_CRON){
     // A separate invocation; at most 5 mail submissions and 19 D1 queries.
     // Log aggregate failures only. Never include recipient, key, or payload.

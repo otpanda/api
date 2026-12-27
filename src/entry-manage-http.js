@@ -1,8 +1,9 @@
 import {json,takeRateLimit} from './sessions.js';
 import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
 import {createDeviceSessionAuth} from './device-session-auth.js';
+import {ENTRY_BIN_TTL_MS,moveEntryToBin,restoreStatements} from './entry-bin.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',cors={'Access-Control-Allow-Origin':APP,Vary:'Origin'},ID=/^[A-Za-z0-9_-]{1,128}$/;
-const PATHS=new Set(['/v1/manage/entry/rename','/v1/manage/entry/account','/v1/manage/entry/delete','/v1/manage/entry/remove']);
+const PATHS=new Set(['/v1/manage/entry/rename','/v1/manage/entry/account','/v1/manage/entry/delete','/v1/manage/entry/remove','/v1/manage/entry/restore','/v1/manage/entry/bin']);
 // Owner rename/account/delete and recipient-only remove. Delete and remove take {entryId}.
 // Web device bearer only (no cookie, automation token or native token), owner-only by SQL: a recipient or stranger gets 404.
 // Same stack as passkey rename: no extra proof. The write is bound to the live device session; label/account triggers bump
@@ -31,14 +32,61 @@ export function createEntryManageHttp({db,sessions,clock=Date.now,native=false}=
   const reader=request.body.getReader(),parts=[];let size=0;
   try{for(;;){const p=await reader.read();if(p.done)break;size+=p.value.byteLength;if(size>4096){await reader.cancel();return reply({error:'invalid_request'},400);}parts.push(p.value);}}catch{return reply({error:'invalid_request'},400);}
   let body;try{const bytes=new Uint8Array(size);let i=0;for(const p of parts){bytes.set(p,i);i+=p.byteLength;}body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return reply({error:'invalid_request'},400);}
+  // Recently deleted: the owner's bin, newest first. The 48-hour window is part
+  // of the query, so a row the purge has not reached yet is already gone from
+  // this listing. No secrets, no sharing detail: the bin is a name and a clock.
+  if(url.pathname.endsWith('/bin')){
+   if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==0)return reply({error:'invalid_request'},400);
+   const rate=await takeRateLimit(db,'entry-remove:'+viewer.ownerId,{now:clock(),limit:30});if(!rate.allowed)return reply({error:'rate_limited'},429,{'Retry-After':String(rate.retryAfter)});
+   const active=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?3 AND d.owner_id=?2 AND d.generation=?4 AND s.generation=?4 AND d.client_kind='${kind}' AND d.revoked_at IS NULL AND ${MA} AND d.created_at<=?5 AND d.expires_at>?5)`;
+   const now=clock(),cutoff=now-ENTRY_BIN_TTL_MS;
+   const rows=await db.prepare(`SELECT entry_id AS entryId,json_extract(snapshot,'$.entries[0].label') AS label,deleted_at AS deletedAt FROM entry_bin WHERE owner_id=?2 AND deleted_at>?6 AND ${active} ORDER BY deleted_at DESC,entry_id LIMIT 500`).bind(null,viewer.ownerId,viewer.deviceId,viewer.generation,now,cutoff).all();
+   return reply({entries:(rows.results??[]).map(r=>({entryId:r.entryId,label:r.label,deletedAt:r.deletedAt,expiresAt:r.deletedAt+ENTRY_BIN_TTL_MS}))});
+  }
+  // Restore from the bin. The 48-hour window is enforced here as well as in the
+  // listing, so an expired entry is 404 even if the purge has not run.
+  if(url.pathname.endsWith('/restore')){
+   if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).join()!=='entryId'||typeof body.entryId!=='string'||!ID.test(body.entryId))return reply({error:'invalid_request'},400);
+   const rate=await takeRateLimit(db,'entry-remove:'+viewer.ownerId,{now:clock(),limit:30});if(!rate.allowed)return reply({error:'rate_limited'},429,{'Retry-After':String(rate.retryAfter)});
+   const active=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?3 AND d.owner_id=?2 AND d.generation=?4 AND s.generation=?4 AND d.client_kind='${kind}' AND d.revoked_at IS NULL AND ${MA} AND d.created_at<=?5 AND d.expires_at>?5)`;
+   const args=[body.entryId,viewer.ownerId,viewer.deviceId,viewer.generation,clock()],cutoff=args[4]-ENTRY_BIN_TTL_MS;
+   const binned=await db.prepare(`SELECT snapshot FROM entry_bin WHERE entry_id=?1 AND owner_id=?2 AND deleted_at>?6 AND ${active}`).bind(...args,cutoff).first();
+   if(!binned){
+    // Restoring a live entry is a no-op, not an error: the caller may have
+    // restored from another device first.
+    const live=await db.prepare(`SELECT 1 AS ok FROM entries WHERE entry_id=?1 AND owner_id=?2 AND ${active}`).bind(...args).first();
+    return live?reply({ok:true,restored:false}):reply({error:'not_found'},404);
+   }
+   const snapshot=JSON.parse(binned.snapshot);
+   await db.batch([...restoreStatements(db,snapshot),db.prepare('DELETE FROM entry_bin WHERE entry_id=?1 AND owner_id=?2').bind(body.entryId,viewer.ownerId)]);
+   return reply({ok:true,restored:true});
+  }
   if(url.pathname.endsWith('/delete')||url.pathname.endsWith('/remove')){
    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).join()!=='entryId'||typeof body.entryId!=='string'||!ID.test(body.entryId))return reply({error:'invalid_request'},400);
    const rate=await takeRateLimit(db,'entry-remove:'+viewer.ownerId,{now:clock(),limit:30});if(!rate.allowed)return reply({error:'rate_limited'},429,{'Retry-After':String(rate.retryAfter)});
    const active=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?3 AND d.owner_id=?2 AND d.generation=?4 AND s.generation=?4 AND d.client_kind='${kind}' AND d.revoked_at IS NULL AND ${MA} AND d.created_at<=?5 AND d.expires_at>?5)`;
    const args=[body.entryId,viewer.ownerId,viewer.deviceId,viewer.generation,clock()];
+   // Owner delete is a 48-hour move, not a removal: the entry leaves every list
+   // at once and waits in entry_bin with everything the cascade would destroy.
+   // The session condition rides inside the write, as before.
    if(url.pathname.endsWith('/delete')){
-    const result=await db.prepare(`DELETE FROM entries WHERE entry_id=?1 AND owner_id=?2 AND ${active}`).bind(...args).run();
-    return result.meta.changes>=1?reply({ok:true}):reply({error:'not_found'},404);
+    const now=args[4],cutoff=now-ENTRY_BIN_TTL_MS;
+    // The route's own pre-read carries the live-session predicate, as it did
+    // before the bin existed. A revoked device must get 404 and must not learn
+    // whether the entry exists, so that decision is never left to the write.
+    const live=await db.prepare(`SELECT mutation_revision AS revision FROM entries WHERE entry_id=?1 AND owner_id=?2 AND ${active}`).bind(...args).first();
+    if(!live){
+     // A repeat delete is idempotent: the app's offline drain retries, and the
+     // second attempt must answer with the same deletedAt, not 404.
+     const binned=await db.prepare('SELECT deleted_at AS deletedAt FROM entry_bin WHERE entry_id=?1 AND owner_id=?2 AND deleted_at>?3').bind(body.entryId,viewer.ownerId,cutoff).first();
+     return binned?reply({ok:true,deletedAt:binned.deletedAt}):reply({error:'not_found'},404);
+    }
+    const guardActive=`EXISTS(SELECT 1 FROM device_sessions d ${MJ} JOIN account_security s ON s.owner_id=d.owner_id WHERE d.device_id=?4 AND d.owner_id=?2 AND d.generation=?5 AND s.generation=?5 AND d.client_kind='${kind}' AND d.revoked_at IS NULL AND ${MA} AND d.created_at<=?6 AND d.expires_at>?6)`;
+    const moved=await moveEntryToBin(db,{entryId:body.entryId,ownerId:viewer.ownerId,deletedBy:viewer.deviceId,now,guard:{sql:` AND ${guardActive}`,args:[viewer.deviceId,viewer.generation,now]}});
+    if(moved)return reply({ok:true,deletedAt:moved.deletedAt});
+    // 409 only for a zero-change delete on a still-live entry: the caller's own
+    // session was live a moment ago and lost a race, so a retry is meaningful.
+    return moved===false?reply({error:'conflict'},409):reply({error:'not_found'},404);
    }
    // Recipient removal also clears their viewer-private winners, so a later
    // re-accept never replays metadata they submitted before removing.
