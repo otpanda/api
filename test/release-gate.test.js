@@ -22,6 +22,15 @@ test('release gate reads the plan itself and bounds read-only live reserve',asyn
   assert.ok(calls.length>before,'release on the replacement account reads live provider state');}
  {const before=calls.length;const r=await run({CLOUDFLARE_ACCOUNT_ID:'0'.repeat(32),GITHUB_EVENT_NAME:'release',RELEASE_PLAN:'workers-free'});
   assert.equal(r.code,1);assert.deepEqual(calls.slice(before),[],'an unknown account is still refused before any provider request');}
+ // The replacement account never falls back to the static plan: an unreadable or paid plan stops it on
+ // a release exactly as it does on a hand dispatch.
+ for(const ev of ['release','workflow_dispatch']){
+  mode={planDenied:true};let r=await run({CLOUDFLARE_ACCOUNT_ID:'32411d7c6c83dcb3cdf2d0b0d0bc1d5d',GITHUB_EVENT_NAME:ev,RELEASE_PLAN:'workers-free'});
+  assert.equal(r.code,1,ev+': unreadable plan on the replacement account stops');assert.match(r.text,/authenticated account plan unreadable/);
+  mode={planBody:{success:true,errors:[],result:{plan:'paid'}}};r=await run({CLOUDFLARE_ACCOUNT_ID:'32411d7c6c83dcb3cdf2d0b0d0bc1d5d',GITHUB_EVENT_NAME:ev,RELEASE_PLAN:'workers-free'});
+  assert.equal(r.code,1,ev+': a paid plan on the replacement account stops');assert.match(r.text,/affirmative Workers Free proof missing/);
+ }
+ mode={};
  const manual={CLOUDFLARE_ACCOUNT_ID:'32411d7c6c83dcb3cdf2d0b0d0bc1d5d',GITHUB_EVENT_NAME:'workflow_dispatch',RELEASE_PLAN:'workers-free'};
  for(const [scenario,why] of [
   [{planDenied:true},/authenticated account plan unreadable/],

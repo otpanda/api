@@ -17,9 +17,10 @@ if(!(releaseRun||manualRun)||e.GITHUB_RUN_ATTEMPT!=='1')stop('only a first-attem
 if(![PROD,TEST,QUAL].includes(A)||!e.CLOUDFLARE_API_TOKEN)stop('account configuration');
 const day=t=>new Date(t).toISOString().slice(0,10);
 if(Date.parse(day(now)+'T00:00:00Z')+86400000-now<600000)stop('daily reset too close');
-// Only the replacement account on a hand dispatch takes the affirmative-plan path;
-// the release path keeps the subscriptions check against the original test account.
-const qualificationOnly=e.GITHUB_EVENT_NAME==='workflow_dispatch'&&A===QUAL;
+// The replacement account always takes the affirmative-plan path: on a hand dispatch and on a published
+// release alike, its plan must be readable and free, with no static RELEASE_PLAN fallback. The original
+// test account and production keep the subscriptions check and the legacy fallback they had.
+const qualificationOnly=(e.GITHUB_EVENT_NAME==='workflow_dispatch'||e.GITHUB_EVENT_NAME==='release')&&A===QUAL;
 const headers={Authorization:'Bearer '+e.CLOUDFLARE_API_TOKEN,'Content-Type':'application/json'};
 async function call(path,body){let r,j;try{r=await fetch(base+path,{method:body?'POST':'GET',headers,...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(20000)});j=await r.json();}catch{stop('live read unavailable');}if(!r.ok||j.success===false||j.errors?.length)stop('live read refused');return j;}
 // Only the exact replacement-account manual candidate uses affirmative Workers plan proof.

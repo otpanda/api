@@ -85,7 +85,9 @@ jobs:
           npx wrangler deploy --config "$config"
           sleep 10
           prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1]+"/wrangler.json")).vars.FIXTURE_PREFIX)' "$dir")
-          base="https://$name.otpanda-test.workers.dev/$prefix"
+          sub=otpanda-test
+          if [ "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d ]; then sub=otpanda-qualification; fi
+          base="https://$name.$sub.workers.dev/$prefix"
           if [ "$SUITE" = seed-sync-upgrade ]; then
             node $dir/driver.mjs "$base" seed-legacy
             cp migrations/*.sql "$dir/pre-migrations/"

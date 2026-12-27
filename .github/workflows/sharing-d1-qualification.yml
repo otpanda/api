@@ -72,7 +72,9 @@ jobs:
           npx wrangler deploy --config "$config"
           sleep 10
           prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/sharing/wrangler.json")).vars.FIXTURE_PREFIX)')
-          node qualification/sharing/driver.mjs "https://$name.otpanda-test.workers.dev/$prefix"
+          sub=otpanda-test
+          if [ "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d ]; then sub=otpanda-qualification; fi
+          node qualification/sharing/driver.mjs "https://$name.$sub.workers.dev/$prefix"
       - name: Preserve synthetic results
         if: always()
         uses: actions/upload-artifact@v4

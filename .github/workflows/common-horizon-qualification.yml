@@ -89,7 +89,9 @@ jobs:
           sleep 12
           prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/wrangler.json")).vars.FIXTURE_PREFIX)')
           worker=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/wrangler.json")).name)')
-          base="https://$worker.otpanda-test.workers.dev/$prefix"
+          sub=otpanda-test
+          if [ "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d ]; then sub=otpanda-qualification; fi
+          base="https://$worker.$sub.workers.dev/$prefix"
           node qualification/driver.mjs "$base"
           dart qualification/client-http.dart "$base"
           echo 'Fixture measurement finished. Logs captured, cleaning up.'
