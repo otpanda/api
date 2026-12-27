@@ -80,7 +80,9 @@ test('end to end: a first 404 keeps one allowlisted row in the artifact and the 
  await withFixture((req,res)=>{res.writeHead(404,{'content-type':'text/html','cf-ray':ray});res.end(privateText);},async ({run,methods,qualification,summarize,failureRow})=>{
   const r=await run(process.execPath,node);
   assert.notEqual(r.code,0); assert.match(r.stderr,/http-404\/html/); assert.ok(r.stderr.includes(ray)); assertPrivate(r.stderr); assertPrivate(r.stdout);
-  assert.deepEqual(methods,[{method:'GET',path:'/fixture/v1/manage/totp-codes',authorized:true}]);
+  // The read-only GET is retried three times before the run fails, so the fixture sees four attempts
+  // on the same route and the evidence still records one failure at the first step.
+  assert.deepEqual(methods,[{method:'GET',path:'/fixture/v1/manage/totp-codes',authorized:true},{method:'GET',path:'/fixture/v1/manage/totp-codes',authorized:true},{method:'GET',path:'/fixture/v1/manage/totp-codes',authorized:true},{method:'GET',path:'/fixture/v1/manage/totp-codes',authorized:true}]);
   assert.ok(!existsSync(join(qualification,'batch-result.json')));
   assert.ok(!existsSync(join(qualification,'common-horizon-observed.jsonl')));
   assert.deepEqual(failureRow(),row('node-batch',1,'http-404/html',ray));
@@ -170,7 +172,8 @@ test('Node partial success does not print response-controlled data before the ne
   res.writeHead(404,{'content-type':'text/html','cf-ray':ray});res.end(privateText);
  },async ({run,methods,qualification,failureRow})=>{
   const r=await run(process.execPath,node);assert.notEqual(r.code,0);assertPrivate(r.stderr);assertPrivate(r.stdout);
-  assert.equal(methods.length,2);assert.ok(!existsSync(join(qualification,'batch-result.json')));
+  // One measured success, then the retried read-only GET: three more attempts before the run fails.
+  assert.equal(methods.length,5);assert.ok(!existsSync(join(qualification,'batch-result.json')));
   assert.deepEqual(failureRow(),row('node-batch',2,'http-404/html',ray));
  });
 });

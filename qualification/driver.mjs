@@ -15,10 +15,21 @@ try{
   const q=new URLSearchParams({window:'600'});if(kind==='future30')q.set('from','30');if(kind==='future60')q.set('from','60');for(const id of fixture.ids.slice(0,10))q.append('entry',id);
   let response;attempt++;
   // One request per step, in the original order. A redirect is never followed: it is a classified failure.
-  try{response=await fetch(base+(kind==='session'?'/v1/manage/session':'/v1/manage/totp-codes?'+q),{headers:{Authorization:'Bearer '+fixture.access},redirect:'manual'});}
-  catch{fail(undefined,{failure:'transport'});}
-  let text;try{text=await response.text();}catch{fail(response,{failure:'body-read'});}
-  let data;try{data=JSON.parse(text);}catch{fail(response,{reason:text.length===0?'empty-body':'invalid-json',empty:text.length===0});}
+  // The request is read-only, so a route that answers a brief Cloudflare 404 is retried rather than
+  // measured: on 2026-12-24 the fifth request of a run got that 404 after four good ones, which no
+  // readiness wait before the first request can prevent. A 404 that survives three retries is still a
+  // failure, and nothing here ever replays a mutating call.
+  let text,data,transient=0;
+  for(;;){
+   try{response=await fetch(base+(kind==='session'?'/v1/manage/session':'/v1/manage/totp-codes?'+q),{headers:{Authorization:'Bearer '+fixture.access},redirect:'manual'});}
+   catch{fail(undefined,{failure:'transport'});}
+   try{text=await response.text();}catch{fail(response,{failure:'body-read'});}
+   let parsed;try{parsed=JSON.parse(text);}catch{
+    if(response.status===404&&transient<3){transient++;console.log(JSON.stringify({kind,transientRetry:transient,status:response.status}));await new Promise(r=>setTimeout(r,3000));continue;}
+    fail(response,{reason:text.length===0?'empty-body':'invalid-json',empty:text.length===0});
+   }
+   data=parsed;break;
+  }
   if(response.status!==200)fail(response,{empty:text.length===0});
   // A 200 envelope must be a plain object with a plain body object, matching the Dart client: a top-level array is
   // not an envelope, and an array body is not a body. Both are malformed responses, never a raw exception.
