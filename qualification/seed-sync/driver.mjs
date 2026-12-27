@@ -18,8 +18,9 @@ for (const g of GROUPS) {
   // Stop BEFORE the next request when it could cross the ceiling. A request already in flight is bounded only by the Worker's per-request cap plus one statement.
   if (!mayStartNext(cum)) { all.groups[g] = { skipped: 'row ceiling', cumulative: { ...cum } }; failed = true; console.log('STOP before group ' + g + ': cumulative rows written ' + cum.writes + ', read ' + cum.reads + ' would risk the ceiling'); break; }
   // Cloudflare's own 404 answers at the edge before the Worker runs, so only that shape is retried: a 404 with a
-  // non-JSON body. The group's one-shot guard answers 409 to a replay, so a group can never run twice, and a JSON
-  // 404, a 5xx or a transport error still fails the run at once.
+  // non-JSON body, and a JSON 404, a 5xx or a transport error still fails the run at once. A replay is safe because
+  // the fixture answers 404 only before it starts work; the in-memory guard is not the protection, since it does not
+  // span isolates.
   let res, text, data, transient = 0;
   for (;;) {
     res = await fetch(process.argv[2] + '/run?group=' + g, { method: 'POST' });

@@ -15,8 +15,9 @@ if(!ready)throw Error('Synthetic Worker readiness timed out');
 const save=pass=>writeFileSync(OUT,JSON.stringify({synthetic:true,pass,metering:{ceiling:CEILING,perRequestCap:PER_REQUEST_CAP,inFlightOvershootBound:IN_FLIGHT_OVERSHOOT,cumulative:state.cum},phases:state.phases},null,2));
 if(!mayStartNext(state.cum)){console.log('STOP before '+phase+': row ceiling');state.phases[phase]={skipped:'row ceiling'};save(false);writeFileSync(STATE,JSON.stringify(state));process.exit(1);}
 // Cloudflare's own 404 answers at the edge before the Worker runs, so only that shape is retried: a 404 with a
-// non-JSON body. The phase's one-shot guard answers 409 to a replay, so a phase can never run twice, and a JSON
-// 404, a 5xx or a transport error still fails the run at once.
+// non-JSON body, and a JSON 404, a 5xx or a transport error still fails the run at once. A replay is safe because
+// the fixture answers 404 only before it starts work; the in-memory guard is not the protection, since it does not
+// span isolates.
 let res,text,data,transient=0;
 for(;;){
  res=await fetch(base+'/'+phase,{method:'POST'});text=await res.text();

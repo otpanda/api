@@ -126,7 +126,7 @@ test('a 409 replay answer is never retried', async () => {
     const r = await run(sharing, base);
     assert.notEqual(r.code, 0);
     assert.match(r.err, /Non-JSON HTTP 409;status=409 route=run/);
-    assert.equal(posted, 1, 'the fixture guard answer is not a retryable shape');
+    assert.equal(posted, 1, 'a 409 is not a retryable shape (and the in-memory guard is not the protection: it does not span isolates)');
   });
 });
 

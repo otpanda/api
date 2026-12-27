@@ -51,8 +51,9 @@ for (let n = 0; n < 30; n++) {
 if (!ready) throw Error('Synthetic Worker readiness timed out;' + lastReady);
 // Cloudflare's own 404 is answered at the edge before the Worker runs, so the run request is retried on that
 // shape only: a 404 whose body is not JSON. A JSON 404 is the fixture answering, a redirect, a 5xx and a
-// transport error are all refused at once. The fixture's one-shot guard answers 409 to a replay, so a request
-// that did reach the Worker can never run a second time.
+// transport error are all refused at once. A replay is safe for the reason that matters: the fixture answers 404
+// only before it starts work, so a request that reached the Worker has already answered something other than 404.
+// The in-memory one-shot guard is not the protection: it does not span isolates.
 let res, text, data, transient = 0;
 for (;;) {
   res = await fetch(target + '/run', { method: 'POST', redirect: 'manual' });
