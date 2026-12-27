@@ -75,6 +75,35 @@ test('restore brings back the entry, its secret, its share and its machine profi
  const live=await f.run('restore',{entryId:f.entryId});assert.equal(live.status,200);assert.deepEqual(await live.json(),{ok:true,restored:false});
 }finally{f.db.sqlite.close();}});
 
+// app#723: a restore must reach every active client the same way a new code does.
+// The triggers in migrations/0037_realtime_outbox.sql carry it: the delete fires
+// BEFORE DELETE ON entries and captures the former recipients before the cascade,
+// the restore is an INSERT ON entries so the insert trigger fires, and each restored
+// share fires the share trigger for its recipient. Hints are content-free: an account
+// to notify and, at most, an entry id or a list of accounts.
+test('delete and restore each queue a realtime hint for every active client',async()=>{const f=await fx();try{
+ const other=await account(f.db,'friend@example.test','friend');
+ f.sql.prepare('INSERT INTO totp_seeds(owner_id,entry_id,envelope,created_at,updated_at) VALUES (?,?,?,?,?)').run(f.ownerId,f.entryId,'{"v":1,"seed":"JBSWY3DPEHPK3PXP"}',NOW,NOW);
+ f.sql.prepare('INSERT INTO entry_shares(entry_id,recipient_id,allow_automation,created_at) VALUES (?,?,1,?)').run(f.entryId,other.ownerId,NOW);
+ const hints=()=>f.sql.prepare('SELECT kind,account_id,scope_id,payload FROM realtime_outbox ORDER BY seq').all();
+ f.sql.prepare('DELETE FROM realtime_outbox').run();
+
+ assert.equal((await f.run('delete',{entryId:f.entryId})).status,200);
+ const afterDelete=hints();
+ assert.ok(afterDelete.some(r=>r.kind==='account'&&r.account_id===f.ownerId),'the owner is told the entry went away');
+ assert.ok(afterDelete.some(r=>r.kind==='accounts'&&(JSON.parse(r.payload)??[]).includes(other.ownerId)),'the former recipient is told too, from the snapshot taken before the cascade');
+
+ f.sql.prepare('DELETE FROM realtime_outbox').run();
+ assert.equal((await f.run('restore',{entryId:f.entryId})).status,200);
+ const afterRestore=hints();
+ assert.ok(afterRestore.some(r=>r.kind==='account'&&r.account_id===f.ownerId),'the restore notifies the owner, so a client that did not make the request shows the entry');
+ assert.ok(afterRestore.some(r=>r.kind==='account'&&r.account_id===other.ownerId),'the restored share notifies its recipient');
+ for(const r of [...afterDelete,...afterRestore]){
+  const carried=JSON.stringify([r.scope_id,r.payload]);
+  assert.ok(!carried.includes('Target')&&!carried.includes('JBSWY3'),'the hint carries no label and no secret');
+ }
+}finally{f.db.sqlite.close();}});
+
 test('the 48-hour window is enforced by restore and by the bin listing, not only by the purge',async()=>{const f=await fx();try{
  assert.equal((await f.run('delete',{entryId:f.entryId})).status,200);
  f.sql.prepare('UPDATE entry_bin SET deleted_at=? WHERE entry_id=?').run(NOW-ENTRY_BIN_TTL_MS-1,f.entryId);
