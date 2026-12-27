@@ -416,7 +416,7 @@ jobs:
           echo 'Fixture measurement finished. Logs captured, cleaning up.'
           sleep 8
           stop_tail
-          node qualification/check-cpu.mjs > qualification/cpu-original.txt 2>&1
+          node qualification/check-cpu.mjs 2>&1 | tee qualification/cpu-original.txt
           sha256sum qualification/{tail.jsonl,batch-result.json,dart-result.json}
       - name: Cross-check original CPU evidence and produce minimized replay witness
         if: always()
@@ -438,7 +438,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: isolated-qualification-results
-          path: qualification/common-horizon-diagnostics-result.json
+          path: |
+            qualification/common-horizon-diagnostics-result.json
+            qualification/cpu-original.txt
           retention-days: 2
   transfer:
     if: github.event_name == 'workflow_dispatch'
