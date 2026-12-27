@@ -19,8 +19,13 @@ export function createWorkspaceMetadataHttp({db,sessions,store,clock=Date.now,na
   const android=request.headers.get('origin')===null;
   if(android?!native:request.headers.get('origin')!==APP)return json({error:'forbidden'},403);
   const reply=(body,status=200,headers={})=>json(body,status,android?{'Cache-Control':'no-store',...headers}:{...cors,...headers});
-  if(url.search)return reply({error:'invalid_request'},400);
   const post=url.pathname.endsWith('/metadata');
+  // The bootstrap GET takes at most one query parameter: the revision the
+  // caller already holds. An equal revision is answered with `unchanged` and no
+  // list, so a client checking on resume and reconnect transfers nothing when
+  // it is current (app#725). Anything else in the query is still refused.
+  const since=url.searchParams.get('revision');
+  if(url.search&&(post||url.searchParams.size!==1||since===null||!/^[A-Za-z0-9_-]{43}$/.test(since)))return reply({error:'invalid_request'},400);
   const methods=post?['POST']:['GET'];
   if(request.method==='OPTIONS'&&!android){
    const headers=(request.headers.get('access-control-request-headers')??'').toLowerCase().split(',').map(v=>v.trim()).filter(Boolean);
@@ -31,7 +36,7 @@ export function createWorkspaceMetadataHttp({db,sessions,store,clock=Date.now,na
   const rate=await takeRateLimit(db,'workspace-metadata:'+viewer.ownerId,{now:clock(),limit:60});if(!rate.allowed)return reply({error:'rate_limited'},429,{'Retry-After':String(rate.retryAfter)});
   if(!post){
    const current=await auth.authenticate(request);if(!current||current.ownerId!==viewer.ownerId||current.deviceId!==viewer.deviceId||current.generation!==viewer.generation)return reply({error:'session_required'},401);
-   const result=await store.bootstrap(viewer.ownerId);
+   const result=await store.bootstrap(viewer.ownerId,since===null?{}:{since});
    return result.ok===false?reply({error:result.error,bound:result.bound,limit:result.limit},result.status):reply(result);
   }
   const ct=request.headers.get('content-type')??'';

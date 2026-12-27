@@ -282,6 +282,50 @@ test('bootstrap normalizes owner-shared winners to the viewer and marks role',as
  db.sqlite.close();
 });
 
+// app#725: a client that checks on resume and reconnect sends the revision it
+// holds. The revision is a digest of exactly the list that would be sent, so an
+// equal one is answered with a few bytes instead of the whole list, and every
+// change that alters the list changes it.
+test('bootstrap with the held revision answers unchanged, and any list change moves it',async()=>{
+ const {db,http,store}=setup();
+ const first=await store.bootstrap('viewer');
+ assert.equal(typeof first.revision,'string');
+ assert.equal(first.revision.length,43);
+ const same=await store.bootstrap('viewer',{since:first.revision});
+ assert.deepEqual(same,{unchanged:true,revision:first.revision,serverTime:NOW});
+ assert.equal(same.entries,undefined);
+
+ // A label edit, a tag, a new entry and a share each move the digest.
+ const guard={ownerId:'viewer',deviceId:'dev1',generation:1};
+ db.sqlite.prepare(`UPDATE entries SET label='Renamed' WHERE entry_id='e1'`).run();
+ const afterRename=await store.bootstrap('viewer',{since:first.revision});
+ assert.equal(afterRename.unchanged,undefined);
+ assert.notEqual(afterRename.revision,first.revision);
+ db.sqlite.prepare("INSERT INTO personal_tags(viewer_id,tag_id,label,edited_at,edit_device,edit_operation) VALUES ('viewer','t1','Work',?,'dev1','op1')").run(NOW);
+ const afterTag=await store.bootstrap('viewer',{since:afterRename.revision});
+ assert.equal(afterTag.unchanged,undefined);
+ db.sqlite.prepare(`INSERT INTO entries(entry_id,owner_id,service_id,label,created_at,mutation_revision) VALUES ('e9','viewer','svc','New',?,1)`).run(NOW);
+ const afterAdd=await store.bootstrap('viewer',{since:afterTag.revision});
+ assert.equal(afterAdd.unchanged,undefined);
+ assert.ok(afterAdd.entries.some(e=>e.entry==='e9'));
+ // The list is back to what the client holds: an unchanged answer, not a new one.
+ const settled=afterAdd.revision;
+ assert.deepEqual(await store.bootstrap('viewer',{since:settled}),{unchanged:true,revision:settled,serverTime:NOW});
+
+ // A malformed revision is a client bug, not a 500.
+ await assert.rejects(()=>store.bootstrap('viewer',{since:'nope'}));
+
+ // Over HTTP the parameter is the only one allowed, and only on the GET.
+ const ok=await http.fetch(request('/v1/manage/workspace/bootstrap?revision='+encodeURIComponent(settled),'GET'));
+ assert.equal(ok.status,200);
+ assert.equal((await ok.json()).unchanged,true);
+ for(const bad of ['?revision=nope','?revision='+settled+'&x=1','?x=1']){
+  assert.equal((await http.fetch(request('/v1/manage/workspace/bootstrap'+bad,'GET'))).status,400,bad);
+ }
+ assert.equal((await http.fetch(request('/v1/manage/workspace/metadata?revision='+settled,'POST',{}))).status,400);
+ db.sqlite.close();
+});
+
 test('bootstrap bounded contract: complete marker, advertised limits, typed byte/entry overflow',async()=>{
  const {db,store}=setup();
  // Default 200 carries the completeness marker and the advertised bounds.

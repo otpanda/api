@@ -356,8 +356,15 @@ export class WorkspaceMetadataStore{
  // Authenticated bootstrap: current incarnations, per-field winners and tag
  // definitions, with a revision derived from that CONTENT (never a fetch
  // counter) so parked client operations re-arm only on real change.
- async bootstrap(viewerId){
+ async bootstrap(viewerId,{since}={}){
   identifier(viewerId);
+  // `since` is the revision the caller already holds. The revision is a digest
+  // of exactly the list that would be sent, so equality is the only usable
+  // relation (it can repeat across states and has no order): an equal digest
+  // means this client's list is already current, and the answer is a few bytes
+  // instead of the whole list. A client that checks on resume and reconnect
+  // therefore costs no list transfer when nothing changed (app#725).
+  if(since!==undefined&&(typeof since!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(since)))throw new TypeError('invalid since');
   const maxEntries=this.#limits.entries,maxWinners=this.#limits.winners,maxBytes=this.#limits.bytes;
   const access='(e.owner_id=?1 OR EXISTS(SELECT 1 FROM entry_readers s WHERE s.entry_id=e.entry_id AND s.recipient_id=?1 AND s.revoked_at IS NULL))';
   // ONE batch = one SQLite/D1 transaction: entries (with their canonical
@@ -394,7 +401,9 @@ export class WorkspaceMetadataStore{
   const basis=JSON.stringify({entries:out.map(e=>[e.entry,e.role,e.incarnation,e.label,e.account,e.serviceId,e.serviceName,e.iconKey,e.catalogId,e.issuer,e.createdAt,e.totp,e.digits,e.winners.map(w=>[w.field,w.editedAt,w.device,w.operation,JSON.stringify(w.value)])]),tags,organizationRevision:org?org.revision:0});
   // complete:true asserts the entries array is the FULL visible set: any
   // overflow already refused above, so exactly-maxEntries rows is complete.
-  const body={revision:await digest(basis),serverTime:this.#clock(),entries:out,tags,limits:{entries:maxEntries,winners:maxWinners,bytes:maxBytes},complete:true};
+  const revision=await digest(basis);
+  if(since!==undefined&&since===revision)return{unchanged:true,revision,serverTime:this.#clock()};
+  const body={revision,serverTime:this.#clock(),entries:out,tags,limits:{entries:maxEntries,winners:maxWinners,bytes:maxBytes},complete:true};
   if(new TextEncoder().encode(JSON.stringify(body)).length>maxBytes)return{ok:false,status:413,error:'workspace_snapshot_too_large',bound:'bytes',limit:maxBytes};
   return body;
  }
