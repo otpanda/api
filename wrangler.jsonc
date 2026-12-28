@@ -11,7 +11,7 @@
     "AUTH_ONLY_SIGNUP_MODE": "public",
     "EXTENSION_REDIRECTS": "{\"chrome\":\"https://dahkpedanfmbhdocgmcchcdhifkbbien.chromiumapp.org/\"}",
     "EXTENSION_ORIGINS": "[\"chrome-extension://dahkpedanfmbhdocgmcchcdhifkbbien\"]",
-    "NATIVE_ASSET_FINGERPRINTS": "05:C6:2F:2D:61:FB:DC:15:0F:DD:DA:58:E7:FB:C8:36:65:0A:65:74:3A:B5:3F:13:93:AE:08:D5:5C:A8:59:99,0E:9F:AE:59:41:14:13:46:C2:8C:EB:FF:7A:CE:CB:B5:B2:8F:05:70:3B:09:3A:6B:D8:1E:D4:56:66:49:18:D6",
+    "NATIVE_ASSET_FINGERPRINTS": "0E:9F:AE:59:41:14:13:46:C2:8C:EB:FF:7A:CE:CB:B5:B2:8F:05:70:3B:09:3A:6B:D8:1E:D4:56:66:49:18:D6",
     "NATIVE_GOOGLE_AUDIENCES": "367143149550-560r90pmkqr71qp1tid3amck2a053rdg.apps.googleusercontent.com",
     "GOOGLE_CLIENT_ID": "367143149550-560r90pmkqr71qp1tid3amck2a053rdg.apps.googleusercontent.com",
     "GMAIL_DEV_MAILBOX": "otpanda.app@gmail.com",
