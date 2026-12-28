@@ -77,7 +77,9 @@ jobs:
           npx wrangler deploy --config "$config"
           npx wrangler tail "$name" --format json > qualification/phone/tail.jsonl 2> qualification/phone/tail-errors.txt &
           tailpid=$!
-          sleep 12
+          # The driver probes the fixture's own readiness route before its first request, so a fixed wait no longer
+          # has to cover Cloudflare's propagation (otpanda/api#261). Two seconds only lets the tail attach.
+          sleep 2
           prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/phone/wrangler.json")).vars.FIXTURE_PREFIX)')
           node --no-warnings qualification/phone/driver.mjs "https://$name.otpanda-test.workers.dev/$prefix" 3
           echo 'Measurement finished. Capturing logs, then cleaning up.'

@@ -8,6 +8,7 @@ import {authenticator} from './authn.mjs';
 import {renewalMessage,resumeMessage} from '../../src/access-renewal.js';
 import {pkceChallenge} from '../../src/browser-exchanges.js';
 import {base64urlEncode} from '../../src/tokens.js';
+import {waitForReady} from '../ready.mjs';
 const fx=JSON.parse(readFileSync(new URL('./fixture.json',import.meta.url),'utf8')),base=process.argv[2],ROUNDS=Number(process.argv[3]??3),APP='https://otpanda.github.io',RU='https://otpanda.github.io/app/';
 assert.ok(/^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(base),'Unsafe base');
 const pass=authenticator(fx.passkeyPrivateJwk,fx.credentialId);let counter=0;
@@ -45,6 +46,9 @@ async function signIn(){
 async function renew(s){const expiresAt=Date.now()+30000;const r=await call('renew','POST','/auth/renew',{body:{lineage_id:s.lineageId,expires_at:expiresAt,signature:await sig(s.renewal,renewalMessage({lineageId:s.lineageId,handleId:s.handle,expiresAt}))},bearer:s.access,expect:200});s.access=r.access;s.prevHandle=s.handle;s.handle=r.renewal.handleId;}
 async function staleResume(s){const expiresAt=Date.now()+30000;const r=await call('renew-stale-head','POST','/auth/renew',{body:{lineage_id:s.lineageId,handle_id:s.prevHandle,expires_at:expiresAt,signature:await sig(s.renewal,resumeMessage({lineageId:s.lineageId,handleId:s.prevHandle,expiresAt}))},expect:409});assert.equal(r.error,'renewed_elsewhere');assert.equal(r.handleId,s.handle);}
 const reads=s=>['/v1/manage/session','/v1/manage/workspace/bootstrap','/v1/manage/entries','/v1/manage/active-codes'];
+// Wait for the deployed route before the first real request. The probe is read-only and answers from the fixture
+// itself, so nothing here can be replayed: this driver has made no mutating call yet.
+await waitForReady(base);
 assert.ok(Date.now()-fx.seededAt<480000,'Seed is older than 8 minutes; reseed');
 for(let i=0;i<ROUNDS;i++){
  const s=await signIn();

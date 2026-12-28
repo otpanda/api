@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const here = new URL('.', import.meta.url).pathname;
+import { waitForReady } from '../qualification/ready.mjs';
 const sharing = here + '../qualification/sharing/driver.mjs';
 const transfer = here + '../qualification/transfer/driver.mjs';
 
@@ -229,5 +230,37 @@ test('an arbitrary server-controlled content type is reduced to a category, neve
     assert.match(r.err, /ct=other/);
     assert.ok(!r.err.includes(injected), 'the header value never appears');
     assert.ok(!r.err.includes('secretvalue123'), 'no fragment of the header appears');
+  });
+});
+
+test('readiness waits for the fixture route, refuses a redirect, and fails closed', async () => {
+  let calls = 0;
+  await withServer((req, res) => {
+    if (req.url.endsWith('/qual-ready')) {
+      calls++;
+      if (calls < 3) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true}));
+    }
+    res.writeHead(404); res.end();
+  }, async base => {
+    await waitForReady(base, {delayMs: 1});
+    assert.equal(calls, 3, 'it waits through the propagation window instead of firing into it');
+  });
+
+  let followed = 0;
+  await withServer((req, res) => {
+    if (req.url.endsWith('/elsewhere')) { followed++; res.writeHead(200); return res.end('{}'); }
+    res.writeHead(302, {location:'/elsewhere'}); res.end();
+  }, async base => {
+    await assert.rejects(() => waitForReady(base, {delayMs: 1}), /readiness redirected;status=302 redirect/);
+    assert.equal(followed, 0, 'a redirect is never followed');
+  });
+
+  await withServer((req, res) => { res.writeHead(404); res.end(); }, async base => {
+    await assert.rejects(() => waitForReady(base, {delayMs: 1, tries: 3}), (error) => {
+      assert.match(error.message, /readiness timed out;status=404/);
+      assert.ok(!error.message.includes('qualification-test'), 'no fixture prefix in the evidence');
+      return true;
+    });
   });
 });
