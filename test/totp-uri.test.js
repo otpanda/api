@@ -10,3 +10,16 @@ test('issuer optional, unknown service not inferred, seed private and copied on 
 test('reject ambiguity, malformed URI, unsupported modes and unsafe parameters without echoing secrets',()=>{for(const uri of [base+'&secret='+secret,base+'&issuer=Other',base+'&counter=1',base+'&digits=11',base+'&digits=06',base+'&algorithm=sha1',base+'&period=0',base+'&period=86401',base+'&period=030',base+'#fragment',base+'&unexpected=1',base.replace('totp/','hotp/'),base.replace('totp/','totp:443/'),base.replace('Example:','Example:Other:'),base.replace('Example:','Example%ZZ:'),base.replace('Example:','Example%00:'),base.replace(secret,'AA'),base.replace(secret,'A'.repeat(209)),base+'&issuer=',base+'&issuer=%FF',base.replace('alice',' alice'),base.replace('secret=','secret'),base.replace('secret=','secret=%ZZ'),base+'&%73ecret='+secret]){assert.throws(()=>parseTotpUri(uri),e=>e instanceof TypeError&&!e.message.includes(secret));}});
 
 test('canonical Base32 tail aliases reject and SHA512 parameters stay explicit',()=>{assert.throws(()=>parseTotpUri(base.replace(secret,'MZXW6YTBOI======')));assert.throws(()=>parseTotpUri(base.replace(secret,'MZXW6YTBOJQ')));const p=parseTotpUri(base+'&algorithm=SHA512&period=45');assert.equal(p.algorithm,'SHA-512');assert.equal(p.period,45);});
+test('labels refuse invisible and format characters, and keep ordinary non-ASCII',()=>{
+ // The app's own rule (lib/offline_totp/google_migration.dart) is the source of truth for what a label
+ // may carry; the api used to accept several of these and would carry an unreadable name into an entry.
+ for(const ch of ['\u0000','\u001f','\u007f','\u0085','\u00ad','\u061c','\u180e','\u200b','\u200c','\u200d','\u200e','\u200f','\u2028','\u2029','\u202a','\u202e','\u2060','\u2066','\u2069','\u206f','\ufeff','\ufff9','\ufffb',':']){
+  assert.throws(()=>parseTotpUri('otpauth://totp/Example:al'+ch+'ice?secret='+secret+'&issuer=Example'),/Invalid or unsupported/,JSON.stringify(ch));
+  // No colon in this label, so the issuer parameter is the only label the guard sees.
+  assert.throws(()=>parseTotpUri('otpauth://totp/alice?secret='+secret+'&issuer=Exa'+ch+'mple'),/Invalid or unsupported/,JSON.stringify(ch));
+ }
+ for(const label of ['Café','日本語','Ünïcode account','Емейл']){
+  const p=parseTotpUri('otpauth://totp/'+encodeURIComponent('Example')+':'+encodeURIComponent(label)+'?secret='+secret+'&issuer=Example');
+  assert.equal(p.accountName,label,'ordinary non-ASCII text is still a label');
+ }
+});
