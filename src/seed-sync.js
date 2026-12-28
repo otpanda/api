@@ -191,16 +191,15 @@ export class SeedSync {
    // A paging client names the last entry it already has and the page starts after it. Without one
    // this is exactly the single-page read it always was.
    const paging=after!==undefined,resume=paging&&after!==null;
-   // Pages belong to one snapshot: the cursor carries the owner revision the page was cut from, and a
-   // page whose snapshot has moved is refused. Without this an entry inserted with a lower id between
-   // two pages is never seen, and the client would publish the vault it thinks is complete.
-   if(resume){
-    const owner=await this.db.prepare('SELECT revision FROM seed_sync_owner WHERE owner_id=?1').bind(row.owner_id).first();
-    if((owner?owner.revision:0)!==cursor.revision)return {error:'snapshot-moved'};
-   }
    const rows=resume
     ?(await this.db.prepare(`SELECT COALESCE(o.revision,0) AS revision,s.entry_id,s.seed_version,s.algorithm,s.digits,s.period,s.seed_bytes FROM accounts a LEFT JOIN seed_sync_owner o ON o.owner_id=a.owner_id LEFT JOIN totp_seeds s ON s.owner_id=a.owner_id WHERE a.owner_id=?1 AND s.entry_id>?2 ORDER BY s.entry_id LIMIT ${SNAPSHOT_CAP+1}`).bind(row.owner_id,cursor.entryId).all()).results
     :(await this.db.prepare(`SELECT COALESCE(o.revision,0) AS revision,s.entry_id,s.seed_version,s.algorithm,s.digits,s.period,s.seed_bytes FROM accounts a LEFT JOIN seed_sync_owner o ON o.owner_id=a.owner_id LEFT JOIN totp_seeds s ON s.owner_id=a.owner_id WHERE a.owner_id=?1 ORDER BY s.entry_id LIMIT ${SNAPSHOT_CAP+1}`).bind(row.owner_id).all()).results;
+   // Pages belong to one snapshot: the cursor carries the owner revision the page was cut from, and a
+   // page whose snapshot has moved is refused. The revision is read by the page query itself (the LEFT
+   // JOIN brings the owner row along), never by a separate statement first: a write landing between a
+   // separate check and the page would otherwise be missed, and a mixed set could drop an entry yet
+   // still report complete, which the client would publish.
+   if(resume&&rows.length&&rows[0].revision!==cursor.revision)return {error:'snapshot-moved'};
    const ownerRevision=resume?cursor.revision:(rows.length?rows[0].revision:0);
    const real=rows.filter(r=>r.entry_id!=null),complete=real.length<=SNAPSHOT_CAP,use=real.slice(0,SNAPSHOT_CAP),entries=[],unsupported=[];
    for(const r of use){const why=representable(r);if(why)unsupported.push({entryId:r.entry_id,reason:why});else entries.push({entryId:r.entry_id,seedVersion:r.seed_version,algorithm:r.algorithm,digits:r.digits,period:r.period});}
