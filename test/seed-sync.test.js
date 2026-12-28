@@ -743,6 +743,20 @@ test('a page starts after the entry the client names, and only a paging client i
   const stale=await f.snapshotPage(keyId,`b.${rev()-1}`);
   assert.deepEqual(stale,{error:'snapshot-moved'});
  }finally{f.close();}});
+test('a resumed page whose remaining rows were deleted is refused, not answered complete',async()=>{
+ const f=await fixture();try{
+  const {keyId}=await f.enroll();
+  for(const id of ['a','b','c'])await f.addEntry(id);
+  const rev=()=>f.sq.prepare("SELECT revision r FROM seed_sync_owner WHERE owner_id='owner'").get().r;
+  const first=await f.snapshotPage(keyId,`a.${rev()}`);
+  assert.deepEqual(first.entries.map(e=>e.entryId),['b','c']);
+  // The rest of the page is deleted before the client comes back for it. The page query still returns
+  // the account row, carrying the owner's NEW revision, so the atomic check refuses: the client would
+  // otherwise publish 'b' and 'c' as removed at a revision it never read.
+  await f.seeds.removeSeed('owner','b');
+  const stale=await f.snapshotPage(keyId,`a.${first.revision}`);
+  assert.deepEqual(stale,{error:'snapshot-moved'});
+ }finally{f.close();}});
 test('a vault above the snapshot cap is paged, not truncated',async()=>{
  const f=await fixture();try{
   const {keyId}=await f.enroll();

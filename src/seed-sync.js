@@ -199,7 +199,16 @@ export class SeedSync {
    // JOIN brings the owner row along), never by a separate statement first: a write landing between a
    // separate check and the page would otherwise be missed, and a mixed set could drop an entry yet
    // still report complete, which the client would publish.
-   if(resume&&rows.length&&rows[0].revision!==cursor.revision)return {error:'snapshot-moved'};
+   if(resume){
+    // The rows carry the owner's revision even when the page lists nothing: a deletion between pages
+    // still returns the account row, so "the rest of my vault was deleted" is refused rather than
+    // answered complete at the revision the client last saw. A page with no rows at all (no account row
+    // left to join from) cannot carry it, so read the owner's revision there rather than repeat the
+    // cursor's: the request path cannot reach that state today, and this keeps it from ever answering
+    // complete at a revision it did not read.
+    const seen=rows.length?rows[0].revision:((await this.db.prepare('SELECT revision FROM seed_sync_owner WHERE owner_id=?1').bind(row.owner_id).first())?.revision??0);
+    if(seen!==cursor.revision)return {error:'snapshot-moved'};
+   }
    const ownerRevision=resume?cursor.revision:(rows.length?rows[0].revision:0);
    const real=rows.filter(r=>r.entry_id!=null),complete=real.length<=SNAPSHOT_CAP,use=real.slice(0,SNAPSHOT_CAP),entries=[],unsupported=[];
    for(const r of use){const why=representable(r);if(why)unsupported.push({entryId:r.entry_id,reason:why});else entries.push({entryId:r.entry_id,seedVersion:r.seed_version,algorithm:r.algorithm,digits:r.digits,period:r.period});}
