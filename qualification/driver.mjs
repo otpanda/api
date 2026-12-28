@@ -1,6 +1,10 @@
 import{readFileSync,writeFileSync}from'node:fs';
 import {responseEvidence,rememberResponse,recordFirstFailure,firstFailureRow} from './common-horizon-diagnostics.mjs';
 const stage='node-batch';
+// Cloudflare's own error pages name a numeric code ("error code: 1101"). That number is the only
+// thing ever taken from a body here: it is categorical, it carries no reflected URL and no fixture
+// prefix, and it says which edge error answered. Anything else is 'none'.
+const edgeCode=body=>{const m=/error code:\s*(\d{4})/i.exec(body);return m?Number(m[1]):'none';};
 let attempt=0,recorded=false;
 function fail(response,detail){
  const evidence=responseEvidence(response,detail);
@@ -26,6 +30,12 @@ try{
    try{text=await response.text();}catch{fail(response,{failure:'body-read'});}
    let parsed;try{parsed=JSON.parse(text);}catch{
     if(response.status===404&&transient<3){transient++;console.log(JSON.stringify({kind,transientRetry:transient,status:response.status}));await new Promise(r=>setTimeout(r,3000));continue;}
+    // A 5xx that is not JSON is the edge answering instead of the Worker: an error page, not a
+    // verdict. The fixture's own failure is a JSON 500, so it never reaches this branch. The
+    // request is read-only, but the run's own timing and isolate identity mean nothing after an
+    // edge error, so the step retries the whole attempt against a fresh database and Worker.
+    // Exit 75 carries that request; every other exit is a verdict and gets no second go.
+    if(response.status>=500){console.error(JSON.stringify({stage,transient:'edge-5xx',status:response.status,edgeCode:edgeCode(text)}));process.exit(75);}
     fail(response,{reason:text.length===0?'empty-body':'invalid-json',empty:text.length===0});
    }
    data=parsed;break;

@@ -24,6 +24,10 @@ const contentTypeClass = ct => {
   if (value === 'text/plain') return 'text';
   return 'other';
 };
+// Cloudflare's own error pages name a numeric code ("error code: 1101"). That number is the only
+// thing ever taken from a body here: it is categorical, it carries no reflected URL and no fixture
+// prefix, and it says which edge error answered. Anything else is 'none'.
+const edgeCode = body => { const m = /error code:\s*(\d{4})/i.exec(body); return m ? Number(m[1]) : 'none'; };
 const shape = (r, body) => {
   const ct = contentTypeClass(r.headers.get('content-type') || '');
   const kind = body.length === 0 ? 'empty' : ct === 'json' ? 'json' : ct === 'text' ? 'text' : 'other';
@@ -62,6 +66,12 @@ for (;;) {
   let parsed;
   try { parsed = JSON.parse(text); } catch {
     if (res.status === 404 && transient < 3) { transient++; console.log(JSON.stringify({ kind: 'transfer', transientRetry: transient, status: res.status })); await new Promise(r => setTimeout(r, 3000)); continue; }
+    // A 5xx that is not JSON is the edge answering instead of the Worker: an error page, not a
+    // verdict. The fixture's own failure is a JSON 500, so it never reaches this branch. The run is
+    // NOT replayed in place - the edge cannot say whether it started, and the one-shot guard does
+    // not span isolates - so exit 75 asks the step to retry the whole attempt against a fresh
+    // database and Worker, which is the only replay that cannot double-write.
+    if (res.status >= 500) { console.error(JSON.stringify({ kind: 'transfer', transient: 'edge-5xx', status: res.status, edgeCode: edgeCode(text) })); process.exit(75); }
     throw Error('Non-JSON HTTP ' + res.status + ';' + ev(res) + shape(res, text));
   }
   data = parsed; break;
