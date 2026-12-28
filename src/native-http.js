@@ -36,7 +36,9 @@ export function createNativeHttp({sessions,native,db,google,passkeys,assetFinger
   if(url.origin!==API)return failure(404,'not_found');
   if(p==='/.well-known/assetlinks.json'){
    if(request.method!=='GET'||!prints.length)return none(404);// fail closed until a verified signer is configured
-   return json([{relation:['delegate_permission/common.handle_all_urls'],target:{namespace:'android_app',package_name:PACKAGE,sha256_cert_fingerprints:prints}}],200,{'Cache-Control':'public, max-age=300'});
+   // One statement per signer: a client that reads a single fingerprint from a
+   // statement still matches the certificate of the build it is checking.
+   return json(prints.map(fp=>({relation:['delegate_permission/common.handle_all_urls'],target:{namespace:'android_app',package_name:PACKAGE,sha256_cert_fingerprints:[fp]}})),200,{'Cache-Control':'public, max-age=300'});
   }
   if(p==='/app-return'){// inert landing when the App Link is not verified; the fragment never reaches the server
    if(request.method!=='GET')return none(405);const nonce=base64urlEncode(crypto.getRandomValues(new Uint8Array(18)));
