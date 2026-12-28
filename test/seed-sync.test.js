@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {database} from './sqlite-helper.js';
 import {SeedCipher} from '../src/seed-cipher.js';
 import {TotpSeedStore} from '../src/totp-seeds.js';
-import {SeedSync,MAX_BATCH,seedSyncEnrollAction,entriesDigest} from '../src/seed-sync.js';
+import {SeedSync,MAX_BATCH,MAX_PULL,seedSyncEnrollAction,entriesDigest} from '../src/seed-sync.js';
 import {seedSyncProofMessage,verifySeedSyncProof,seedSyncDisableNoticeMessage,PURPOSE_FIELDS} from '../src/seed-sync-proof.js';
 import {sealBatch,openSealed,sealAad,importClientEphemeral,sha256Hex} from '../src/seed-sync-seal.js';
 import {createSeedSyncHttp} from '../src/seed-sync-http.js';
@@ -98,7 +98,7 @@ test('snapshot: atomic revision with data, removal by absence, unsupported entri
  const f=await fixture();try{
   const {keyId}=await f.enroll();await f.addEntry('a');await f.addEntry('b');await f.addEntry('c');f.sq.exec("UPDATE totp_seeds SET seed_bytes=9 WHERE entry_id='b'");f.sq.exec("UPDATE totp_seeds SET algorithm='MD5' WHERE entry_id='c'");await f.addEntry('d');f.sq.exec("UPDATE totp_seeds SET algorithm=NULL WHERE entry_id='d'");
   const s=await f.snapshot(keyId,5);
-  assert.equal(s.epoch,5);assert.equal(s.ownerId,'owner');assert.equal(s.deviceId,'dev');assert.equal(s.complete,true);assert.equal(s.revision,5);assert.equal(s.maxBatch,MAX_BATCH);
+  assert.equal(s.epoch,5);assert.equal(s.ownerId,'owner');assert.equal(s.deviceId,'dev');assert.equal(s.complete,true);assert.equal(s.revision,5);assert.equal(s.maxBatch,MAX_PULL, 'a pull may carry every entry the snapshot lists');
   // d's pending metadata is healed by the pull itself (otpanda/app#501); only genuinely unsupported rows stay unsupported.
   assert.deepEqual(s.entries,[{entryId:'a',seedVersion:1,algorithm:'SHA-1',digits:6,period:30},{entryId:'d',seedVersion:4,algorithm:'SHA-1',digits:6,period:30}]);
   assert.deepEqual(s.unsupported.map(u=>u.entryId+':'+u.reason).sort(),['b:unsupported','c:unsupported']);
@@ -127,7 +127,10 @@ test('batch: sealed round trip with native-built AAD; stale and removed are repo
 test('batch: set bound by signature, size limit, one use, key and generation state only after a verified signature',async()=>{
  const f=await fixture();try{
   const {keyId}=await f.enroll();for(const id of ['a','b','c','d'])await f.addEntry(id);
-  assert.equal((await f.batch(keyId,['a','b','c','d'].map(entryId=>({entryId,seedVersion:1})))).c,undefined,'over maxBatch');
+  // The size limit is the snapshot's own cap, and a pull that asks for more than
+  // the snapshot could ever list is refused before anything is read.
+  const tooMany=Array.from({length:MAX_PULL+1},(_,i)=>({entryId:'e'+i,seedVersion:1}));
+  assert.equal((await f.batch(keyId,tooMany)).c,undefined,'over maxPull');
   assert.equal((await f.batch(keyId,[{entryId:'a',seedVersion:1},{entryId:'a',seedVersion:1}])).c,undefined,'duplicates');
   const swapped=await f.batch(keyId,[{entryId:'a',seedVersion:1}],{tamper:c=>f.sq.exec(`UPDATE seed_sync_challenges SET entries='[{"entryId":"b","seedVersion":1}]' WHERE nonce='${c.challenge.challenge}'`)});
   assert.equal(swapped.r,undefined,'signed entry set is bound');
@@ -665,3 +668,20 @@ test('same-install new-generation enrollment supersedes stale active key without
   assert.deepEqual(f.sq.prepare('SELECT key_id,generation FROM seed_sync_keys WHERE install_id=? AND revoked_at IS NULL').all(INSTALL).map(r=>({...r})),[{key_id:keyId,generation:1}]);
  }finally{f.close();}
 });
+test('a whole vault pulls in one request, and the seed budget is headroom, not a cap',async()=>{
+ const f=await fixture();try{
+  const {keyId}=await f.enroll();
+  const ids=Array.from({length:40},(_,i)=>'k'+i);
+  for(const id of ids)await f.addEntry(id);
+  // The client pulls at the snapshot's exact versions, all in one request.
+  const snap=await f.snapshot(keyId);
+  assert.equal(snap.entries.length,40);
+  const wanted=snap.entries.map(({entryId,seedVersion})=>({entryId,seedVersion}));
+  const one=await f.batch(keyId,wanted);
+  assert.ok(one.r,'one request carries the whole vault');
+  assert.equal(one.r.results.filter(r=>r.status==='sealed').length,40);
+  // Charged by the seeds it carries: ten thousand a minute per key, so a second
+  // full pull inside the same minute is still allowed.
+  const again=await f.batch(keyId,wanted);
+  assert.ok(again.r,'a retry inside the minute is not refused');
+ }finally{f.close();}});
