@@ -271,13 +271,19 @@ END;
 -- four tables of their own, so the accounts row alone would go stale forever after
 -- a passkey add or revoke, a Google link or unlink, a recovery device add or
 -- revoke, or an email change.
+--
+-- The update triggers name only the columns that read uses. A sign-in writes the
+-- passkey counter and last_used_at, and a device key its last_used_at, on every
+-- login; bumping on those would make every device refetch the account area each
+-- time someone signs in. If the account read ever shows another column of these
+-- tables, add it here.
 CREATE TRIGGER area_account_account_emails_insert AFTER INSERT ON account_emails BEGIN
   INSERT INTO area_versions(account_id,area,version,updated_at)
   SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT NEW.owner_id AS v) c
   WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
   ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
 END;
-CREATE TRIGGER area_account_account_emails_update AFTER UPDATE ON account_emails BEGIN
+CREATE TRIGGER area_account_account_emails_update AFTER UPDATE OF email ON account_emails BEGIN
   INSERT INTO area_versions(account_id,area,version,updated_at)
   SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT NEW.owner_id AS v) c
   WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
@@ -295,7 +301,7 @@ CREATE TRIGGER area_account_passkey_credentials_insert AFTER INSERT ON passkey_c
   WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
   ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
 END;
-CREATE TRIGGER area_account_passkey_credentials_update AFTER UPDATE ON passkey_credentials BEGIN
+CREATE TRIGGER area_account_passkey_credentials_update AFTER UPDATE OF revoked_at ON passkey_credentials BEGIN
   INSERT INTO area_versions(account_id,area,version,updated_at)
   SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT NEW.owner_id AS v) c
   WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
@@ -313,7 +319,7 @@ CREATE TRIGGER area_account_provider_identities_insert AFTER INSERT ON provider_
   WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
   ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
 END;
-CREATE TRIGGER area_account_provider_identities_update AFTER UPDATE ON provider_identities BEGIN
+CREATE TRIGGER area_account_provider_identities_update AFTER UPDATE OF revoked_at,picture,display_name ON provider_identities BEGIN
   INSERT INTO area_versions(account_id,area,version,updated_at)
   SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT NEW.owner_id AS v) c
   WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
@@ -331,7 +337,7 @@ CREATE TRIGGER area_account_durable_device_keys_insert AFTER INSERT ON durable_d
   WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
   ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
 END;
-CREATE TRIGGER area_account_durable_device_keys_update AFTER UPDATE ON durable_device_keys BEGIN
+CREATE TRIGGER area_account_durable_device_keys_update AFTER UPDATE OF revoked_at ON durable_device_keys BEGIN
   INSERT INTO area_versions(account_id,area,version,updated_at)
   SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT NEW.owner_id AS v) c
   WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)

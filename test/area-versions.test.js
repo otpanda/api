@@ -100,6 +100,13 @@ test('the account area moves on the four tables the account read shows',async()=
  assert.deepEqual(await moved('UPDATE durable_device_keys SET revoked_at=? WHERE key_id=?',NOW+1,'k1'),['account'],'a recovery device revoke');
  assert.deepEqual(await moved('DELETE FROM durable_device_keys WHERE key_id=?','k1'),['account']);
  assert.deepEqual(await moved('UPDATE accounts SET created_at=created_at WHERE owner_id=?',f.o),['account']);
+ // Sign-in bookkeeping must not bump the area: the counter and last_used_at move on every login,
+ // and a bump there would make every device refetch the account read each time.
+ assert.deepEqual(await moved('INSERT INTO passkey_credentials(credential_id,owner_id,public_key,counter,transports,device_type,backed_up,created_at) VALUES (?,?,?,0,?,?,1,?)','cred2',f.o,new Uint8Array([4]),'[]','multiDevice',NOW),['account']);
+ assert.deepEqual(await moved('UPDATE passkey_credentials SET counter=7,last_used_at=? WHERE credential_id=?',NOW+2,'cred2'),[],'a sign-in is not an account change');
+ assert.deepEqual(await moved('INSERT INTO durable_device_keys(key_id,owner_id,public_jwk,public_key_digest,generation,created_at) VALUES (?,?,?,?,0,?)','k2',f.o,'{}','digest-2',NOW),['account']);
+ assert.deepEqual(await moved('UPDATE durable_device_keys SET last_used_at=? WHERE key_id=?',NOW+2,'k2'),[],'a proof check is not an account change');
+ assert.deepEqual(await moved('UPDATE provider_identities SET picture=? WHERE identity_id=?','https://example.test/p.png','g1'),['account'],'the picture the shell shows');
 }finally{f.db.sqlite.close();}});
 
 test('the route answers the versions it holds and which areas moved',async()=>{const f=await fx();try{
