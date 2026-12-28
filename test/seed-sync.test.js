@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {database} from './sqlite-helper.js';
 import {SeedCipher} from '../src/seed-cipher.js';
 import {TotpSeedStore} from '../src/totp-seeds.js';
-import {SeedSync,MAX_BATCH,MAX_PULL,seedSyncEnrollAction,entriesDigest} from '../src/seed-sync.js';
+import {SeedSync,MAX_PULL,seedSyncEnrollAction,entriesDigest} from '../src/seed-sync.js';
 import {seedSyncProofMessage,verifySeedSyncProof,seedSyncDisableNoticeMessage,PURPOSE_FIELDS} from '../src/seed-sync-proof.js';
 import {sealBatch,openSealed,sealAad,importClientEphemeral,sha256Hex} from '../src/seed-sync-seal.js';
 import {createSeedSyncHttp} from '../src/seed-sync-http.js';

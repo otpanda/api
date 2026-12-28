@@ -9,7 +9,7 @@ import {secretHash} from './seed-sync-signin.js';
 import {verifySeedSyncProof,verifySeedSyncDisableNotice,PROOF_TTL} from './seed-sync-proof.js';
 import {importClientEphemeral,sealBatch,sha256Hex} from './seed-sync-seal.js';
 import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
-export const MAX_BATCH=3,SNAPSHOT_CAP=1000,
+export const SNAPSHOT_CAP=1000,
 // One pull request may carry every entry the snapshot lists. The offline setup
 // has to be all-or-nothing - a partial local set cannot exist - and a chunked
 // pull cannot promise that: any later chunk can be refused (app#580, the owner's
@@ -215,8 +215,8 @@ export class SeedSync {
     // every entry, and a per-entry read would put a thousand queries in it. The
     // rows come back in one snapshot, so a rotation between check and decrypt
     // still cannot seal a new seed under an old version.
-    const asked=new Set(requested.map(e=>e.entryId));
-    const rows=(await this.db.prepare('SELECT entry_id,envelope,seed_version,algorithm,digits,period,seed_bytes FROM totp_seeds WHERE owner_id=?1').bind(row.owner_id).all()).results.filter(r=>asked.has(r.entry_id));
+    const asked=[...new Set(requested.map(e=>e.entryId))];
+    const rows=await this.#seedsFor(row.owner_id,asked,'entry_id,envelope,seed_version,algorithm,digits,period,seed_bytes');
     const byEntry=new Map(rows.map(r=>[r.entry_id,r]));
     for(const e of requested){
      const r=byEntry.get(e.entryId);
@@ -236,7 +236,7 @@ export class SeedSync {
     // still be the one that was decrypted. A rotation during the pull releases
     // nothing at all.
     if(items.length){
-     const current=(await this.db.prepare('SELECT entry_id,seed_version,envelope FROM totp_seeds WHERE owner_id=?1').bind(row.owner_id).all()).results;
+     const current=await this.#seedsFor(row.owner_id,items.map(i=>i.entryId),'entry_id,seed_version,envelope');
      const now=new Map(current.map(r=>[r.entry_id,r]));
      for(const i of items){
       const r=now.get(i.entryId);
@@ -254,6 +254,17 @@ export class SeedSync {
     return {ownerId:row.owner_id,deviceId:row.device_id,epoch:row.epoch,challengeDigest,serverPublicKey:sealed.serverPublicKey,results:[...results,...entries]};
    }finally{for(const i of items)i.secret.fill(0);}
   }catch{return;}
+ }
+ // The rows for exactly these entries, in as few reads as the bind limit allows.
+ // Filtering by id keeps a one-entry pull from scanning the owner's whole seed
+ // table, and chunking keeps a whole-vault pull inside the parameter limit.
+ async #seedsFor(ownerId,ids,columns){
+  const out=[],CHUNK=90;
+  for(let i=0;i<ids.length;i+=CHUNK){
+   const part=ids.slice(i,i+CHUNK),holes=part.map((_,j)=>'?'+(j+2)).join(',');
+   out.push(...(await this.db.prepare(`SELECT ${columns} FROM totp_seeds WHERE owner_id=?1 AND entry_id IN (${holes})`).bind(ownerId,...part).all()).results);
+  }
+  return out;
  }
  // Definitive key status WITHOUT a live session (a remotely signed-out device has none). Possession of the enrolled key is the only authority.
  // Begin has one shape for every input (unknown, revoked, rate-limited all look the same). Finish spends the one-use challenge first and then
