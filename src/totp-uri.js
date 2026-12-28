@@ -28,10 +28,13 @@ export function parseTotpUri(input){
   // A parameter the format does not define is ignored rather than fatal: sites and apps add their own
   // (an icon address, a colour, a lock flag) and the code they describe is still usable. A duplicate of a
   // parameter we do use stays malformed - two secrets or two periods are ambiguous, not merely extra.
-  const params=new Map();for(const entry of match[2].split('&')){const i=entry.indexOf('=');if(i<1)return fail();const k=decode(entry.slice(0,i)),v=decode(entry.slice(i+1));if(!STANDARD_PARAMS.has(k))continue;if(params.has(k)||!v)return fail();params.set(k,v);}
-  // A counter means the code is counter-based whatever the link claims; a time-based code for it would
-  // simply be wrong, so it is refused rather than ignored.
-  if(/(^|&)counter=/i.test(match[2]))return fail();
+  const params=new Map();for(const entry of match[2].split('&')){const i=entry.indexOf('=');if(i<1)return fail();const k=decode(entry.slice(0,i)),v=decode(entry.slice(i+1));
+   // Counter-based codes are refused whatever the link claims and however the parameter is spelled:
+   // case and percent-encoding do not turn it into a vendor extra. Checked on the decoded name, before
+   // anything else, so `COUNTER=`, `%63ounter=` and an empty value all land here.
+   if(k.toLowerCase()==='counter')return fail();
+   if(!STANDARD_PARAMS.has(k))continue;
+   if(params.has(k)||!v)return fail();params.set(k,v);}
   const secret=params.get('secret');if(!secret||secret.length>208||!/^[A-Z2-7]+$/i.test(secret))return fail();const bytes=decodeBase32(secret);if(bytes.length<10||bytes.length>128)return fail();
   const issuer=params.has('issuer')?label(params.get('issuer')):prefix;if(prefix&&issuer!==prefix)return fail();
   const alg=params.get('algorithm')??'SHA1',algorithm={SHA1:'SHA-1',SHA256:'SHA-256',SHA512:'SHA-512'}[alg];if(!algorithm)return fail();
