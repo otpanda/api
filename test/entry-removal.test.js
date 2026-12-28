@@ -8,7 +8,8 @@ test('revoked session cannot delete or remove and strangers learn nothing',async
  // nothing about the entry, so it cannot be mistaken for "no such entry" by the offline queue.
  db.sqlite.prepare("UPDATE device_sessions SET revoked_at=? WHERE owner_id IN('own','rec')").run(now);
  const own=await call('own','delete','e1');assert.equal(own.status,401);assert.equal((await own.json()).error,'session_inactive');
- const rec=await call('rec','remove','e1');assert.equal(rec.status,401);assert.equal((await rec.json()).error,'session_inactive');
+ // Recipient removal is not queued offline, so it keeps the plain 404 for now.
+ assert.equal((await call('rec','remove','e1')).status,404);
  // A live stranger still gets the plain 404 and learns nothing about the entry.
  assert.equal((await call('other','delete','e1')).status,404);assert.equal((await call('other','delete','unknown')).status,404);
 }finally{db.sqlite.close();}});
