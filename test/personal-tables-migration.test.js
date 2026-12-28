@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {database} from './sqlite-helper.js';
 import {PersonalOrganizationStore} from '../src/personal-organization.js';
 const NOW=1800000000000,FILE='0084_personal_tables.sql',STAMPS='0095_personal_tag_edit_stamps.sql';
-function migrateOrganization(db){db.migrate(FILE);db.migrate(STAMPS);}
+// 0098 adds triggers on personal_tags, which 0084 creates, so an upgrade test that starts before 0084 has
+// to apply it after: the same file order the loop uses, just deferred with the file it depends on.
+const VERSIONS='0098_area_versions.sql';
+function migrateOrganization(db){db.migrate(FILE);db.migrate(STAMPS);db.migrate(VERSIONS);}
 function old(){
- const db=database(':memory:',{skip:[FILE,STAMPS]}),q=(sql,...a)=>db.sqlite.prepare(sql).run(...a);
+ const db=database(':memory:',{skip:[FILE,STAMPS,VERSIONS]}),q=(sql,...a)=>db.sqlite.prepare(sql).run(...a);
  for(const id of ['u1','u2','u3'])q('INSERT INTO accounts VALUES (?,?)',id,NOW);
  for(const e of ['e1','e2','e3'])q("INSERT INTO entries(entry_id,owner_id,service_id,label,created_at) VALUES (?,'u1','service','L',?)",e,NOW);
  return {db,q};
