@@ -23,3 +23,27 @@ test('labels refuse invisible and format characters, and keep ordinary non-ASCII
   assert.equal(p.accountName,label,'ordinary non-ASCII text is still a label');
  }
 });
+test('a vendor extension in the link is ignored, not fatal',()=>{
+ // Sites and apps add their own fields; the code they describe is still usable, so an unknown parameter
+ // no longer costs someone the account.
+ const p=parseTotpUri(base+'&issuer=Example&image='+encodeURIComponent('https://example.test/icon.png')+'&color=blue&lock=true');
+ assert.equal(p.accountName,'alice@example.test');assert.equal(p.issuer,'Example');
+ // A duplicate of a parameter we do use is ambiguous, not merely extra.
+ assert.throws(()=>parseTotpUri(base+'&secret='+secret),/Invalid or unsupported/);
+ // A counter means the code is counter-based whatever the link claims, and a time-based code for it
+ // would simply be wrong.
+ assert.throws(()=>parseTotpUri(base+'&counter=5'),/Invalid or unsupported/);
+ assert.throws(()=>parseTotpUri(base+'&counter='),/Invalid or unsupported/);
+});
+test('a vendor extension in the link is ignored, not fatal',()=>{
+ // Sites and apps add their own fields; the code they describe is still usable, so an unknown parameter
+ // no longer costs someone the account.
+ const p=parseTotpUri(base+'&issuer=Example&image='+encodeURIComponent('https://example.test/icon.png')+'&color=blue&lock=true');
+ assert.equal(p.accountName,'alice@example.test');assert.equal(p.issuer,'Example');
+ // A duplicate of a parameter we do use is ambiguous, not merely extra.
+ assert.throws(()=>parseTotpUri(base+'&secret='+secret),/Invalid or unsupported/);
+ // A counter means the code is counter-based whatever the link claims, and a time-based code for it
+ // would simply be wrong.
+ assert.throws(()=>parseTotpUri(base+'&counter=5'),/Invalid or unsupported/);
+ assert.throws(()=>parseTotpUri(base+'&counter='),/Invalid or unsupported/);
+});
