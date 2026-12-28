@@ -3,7 +3,13 @@
 import {decodeBase32} from './totp.js';
 const fail=()=>{throw new TypeError('Invalid or unsupported TOTP provisioning URI');};
 function decode(v){try{if(/%(?![0-9a-f]{2})/i.test(v))return fail();return decodeURIComponent(v);}catch{return fail();}}
-function label(v){if(!v||v.length>254||v!==v.trim()||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069:]/u.test(v))return fail();return v;}
+// One guard for issuer and account, matching the app's own label rule (lib/offline_totp/google_migration.dart):
+// C0/C1 controls, soft hyphen, Arabic letter mark, Mongolian vowel separator, zero-width and bidi
+// marks, line and paragraph separators, bidi embeddings/overrides/isolates, word joiner and the
+// other invisible format characters, BOM, the interlinear annotation set, and the label colon.
+// A label is something a person reads and types back, so characters that render as nothing - or as
+// something different - are refused rather than silently carried into an account name.
+function label(v){if(!v||v.length>254||v!==v.trim()||/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb:]/u.test(v))return fail();return v;}
 class ProvisionedTotp {
  #bytes;
  constructor({issuer,accountName,algorithm,digits,period,bytes}){Object.assign(this,{issuer,accountName,algorithm,digits,period});this.#bytes=bytes;Object.freeze(this);}
