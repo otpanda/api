@@ -753,7 +753,10 @@ test('a resumed page whose remaining rows were deleted is refused, not answered 
   // The rest of the page is deleted before the client comes back for it. The page query still returns
   // the account row, carrying the owner's NEW revision, so the atomic check refuses: the client would
   // otherwise publish 'b' and 'c' as removed at a revision it never read.
+  // Every remaining row goes, so the page is empty: the LEFT JOIN has nothing to carry the revision and
+  // the old code answered complete at the revision the client last saw.
   await f.seeds.removeSeed('owner','b');
+  await f.seeds.removeSeed('owner','c');
   const stale=await f.snapshotPage(keyId,`a.${first.revision}`);
   assert.deepEqual(stale,{error:'snapshot-moved'});
  }finally{f.close();}});
