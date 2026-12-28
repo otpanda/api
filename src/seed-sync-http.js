@@ -25,9 +25,17 @@ export function createSeedSyncHttp({db,sessions,service,passkeys,clock=Date.now}
    let size=0;const parts=[];for(;;){const{value,done}=await reader.read();if(done)break;size+=value.length;if(size>max){await reader.cancel();return json({error:'invalid_request'},400,NS);}parts.push(value);}
    const bytes=new Uint8Array(size);let o=0;for(const p of parts){bytes.set(p,o);o+=p.length;}
    let b;try{b=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return json({error:'invalid_request'},400,NS);}
-   if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).sort().join(',')!==KEYS[op].join(','))return json({error:'invalid_request'},400,NS);
+   const sent=Object.keys(b).sort().join(',');
+   // A paging client sends `after`; a client that does not page sends exactly the old set, so the
+   // request shape stays compatible in both directions.
+   if(!b||typeof b!=='object'||Array.isArray(b)||(sent!==KEYS[op].join(',')&&!(op==='snapshot-finish'&&sent==='after,signature,token')))return json({error:'invalid_request'},400,NS);
    const s=v=>typeof v==='string'&&v.length<=512,obj=v=>v&&typeof v==='object'&&!Array.isArray(v);
-   const shape={secret:s,grant:s,installId:s,token:s,signature:s,keyId:s,reason:s,ephemeralKey:s,publicJwk:obj,response:obj,entries:Array.isArray,epoch:Number.isSafeInteger,generation:Number.isSafeInteger};
+   // A paging cursor is an entry id or null, and it is judged here rather than in
+   // the service: a bad cursor is a malformed request, it must not consume the
+   // one-use finish token, and the service can only answer with the opaque 409.
+   // Opaque to the client: an entry id, a dot, and the owner revision the page was cut from.
+   const cursor=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}\.[0-9]{1,15}$/.test(v);
+   const shape={secret:s,grant:s,installId:s,token:s,signature:s,keyId:s,reason:s,ephemeralKey:s,after:v=>v===null||cursor(v),publicJwk:obj,response:obj,entries:Array.isArray,epoch:Number.isSafeInteger,generation:Number.isSafeInteger};
    if(!Object.entries(b).every(([k,v])=>shape[k](v)))return json({error:'invalid_request'},400,NS);
    let result;
    if(op==='status-begin'){const c=await service.statusBegin({keyId:b.keyId});return json(c,200,NS);}
@@ -48,7 +56,7 @@ export function createSeedSyncHttp({db,sessions,service,passkeys,clock=Date.now}
    else if(op==='context')result=await service.context({user});
    else if(op==='enroll-finish')result=await service.enrollFinish({user,token:b.token,signature:b.signature});
    else if(op==='snapshot-begin')result=await service.snapshotBegin({user,keyId:b.keyId,epoch:b.epoch});
-   else if(op==='snapshot-finish')result=await service.snapshotFinish({user,token:b.token,signature:b.signature});
+   else if(op==='snapshot-finish')result=await service.snapshotFinish({user,token:b.token,signature:b.signature,after:b.after});
    else if(op==='batch-begin')result=await service.batchBegin({user,keyId:b.keyId,epoch:b.epoch,ephemeralKey:b.ephemeralKey,entries:b.entries});
    else if(op==='revoke-begin')result=await service.revokeBegin({user,keyId:b.keyId});
    else if(op==='revoke-finish')result=await service.revokeFinish({user,token:b.token,signature:b.signature});
