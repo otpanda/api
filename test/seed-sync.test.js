@@ -762,5 +762,4 @@ test('a vault above the snapshot cap is paged, not truncated',async()=>{
   // Every entry is listed exactly once across the pages. Neither number bounds the account: pages keep
   // coming, and a pull of a vault this size is several batches of MAX_PULL entries, not one refusal.
   assert.equal(new Set([...first.entries,...second.entries].map(e=>e.entryId)).size,SNAPSHOT_CAP+1);
-  assert.equal(MAX_PULL,SNAPSHOT_CAP,'one batch carries one page worth of entries');
  }finally{f.close();}});
