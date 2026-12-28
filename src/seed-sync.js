@@ -9,7 +9,18 @@ import {secretHash} from './seed-sync-signin.js';
 import {verifySeedSyncProof,verifySeedSyncDisableNotice,PROOF_TTL} from './seed-sync-proof.js';
 import {importClientEphemeral,sealBatch,sha256Hex} from './seed-sync-seal.js';
 import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
-export const MAX_BATCH=3,SNAPSHOT_CAP=1000,TOMBSTONE_LIMIT=200,TOMBSTONE_RETENTION=30*86400000,MAX_ACTIVE_KEYS=20,MAX_KEY_CHALLENGES=8,KEY_PULLS_PER_MINUTE=12,MAX_ENROLL_CHALLENGES=32;
+export const SNAPSHOT_CAP=1000,
+// One pull request may carry every entry the snapshot lists. The offline setup
+// has to be all-or-nothing - a partial local set cannot exist - and a chunked
+// pull cannot promise that: any later chunk can be refused (app#580, the owner's
+// requirement of one request delivering all of it). Bounded by SNAPSHOT_CAP,
+// which is what the snapshot itself will list, so the two cannot disagree.
+MAX_PULL=SNAPSHOT_CAP,
+// A pull is charged by the seeds it carries, not by that it happened. The owner
+// rejected a tight cap on offline codes (Dec 25: "Limits should be way higher
+// than we ever expect to need"), so this is headroom, not a product limit: a
+// whole vault per request, ten of them a minute, and a retry is never refused.
+SEED_PULL_BUDGET=10000,TOMBSTONE_LIMIT=200,TOMBSTONE_RETENTION=30*86400000,MAX_ACTIVE_KEYS=20,MAX_KEY_CHALLENGES=8,KEY_PULLS_PER_MINUTE=12,MAX_ENROLL_CHALLENGES=32;
 export const ALGORITHMS=Object.freeze(['SHA-1','SHA-256','SHA-512']);
 const keyText=j=>JSON.stringify({kty:j.kty,crv:j.crv,x:j.x,y:j.y});
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
@@ -175,14 +186,15 @@ export class SeedSync {
    const tombstones=(await this.db.prepare('SELECT entry_id,revision FROM seed_sync_tombstones WHERE owner_id=?1 AND created_at>?2 ORDER BY revision DESC LIMIT ?3').bind(row.owner_id,now-TOMBSTONE_RETENTION,TOMBSTONE_LIMIT).all()).results.map(t=>({entryId:t.entry_id,revision:t.revision}));
    if(!await this.#live(row))return undefined;
    await this.db.prepare('UPDATE seed_sync_keys SET last_used_at=?2 WHERE key_id=?1').bind(row.key_id,now).run();
-   return {ownerId:row.owner_id,deviceId:row.device_id,epoch:row.epoch,challengeDigest:await hashText(row.nonce),revision,complete,maxBatch:MAX_BATCH,entries,unsupported,tombstones};
+   return {ownerId:row.owner_id,deviceId:row.device_id,epoch:row.epoch,challengeDigest:await hashText(row.nonce),revision,complete,maxBatch:MAX_PULL,entries,unsupported,tombstones};
   }catch{return;}
  }
  async batchBegin({user,keyId,epoch,ephemeralKey,entries}){
   try{
-   if(!Array.isArray(entries)||entries.length<1||entries.length>MAX_BATCH||new Set(entries.map(e=>e?.entryId)).size!==entries.length)return;
+   if(!Array.isArray(entries)||entries.length<1||entries.length>MAX_PULL||new Set(entries.map(e=>e?.entryId)).size!==entries.length)return;
    if(!entries.every(e=>e&&Object.keys(e).sort().join(',')==='entryId,seedVersion'&&id(e.entryId)&&Number.isSafeInteger(e.seedVersion)&&e.seedVersion>=1))return;
    if(!await importClientEphemeral(ephemeralKey))return;
+   if(!(await takeRateLimit(this.db,'seed-sync-seeds:'+keyId,{now:this.now(),limit:SEED_PULL_BUDGET,weight:entries.length})).allowed)return;
    const sorted=[...entries].sort((a,b)=>a.entryId<b.entryId?-1:1);
    const c=await this.#beginSigned('seed-sync-batch',{user,keyId,epoch,ephemeralKey,entries:JSON.stringify(sorted)});
    return c?{token:c.token,challenge:{ownerId:user.ownerId,keyId,deviceId:user.deviceId,generation:user.generation,epoch,challenge:c.nonce,ephemeralDigest:await sha256Hex(base64urlDecode(ephemeralKey,65)),entriesDigest:await entriesDigest(sorted),expiresAt:c.expiresAt}}:undefined;
@@ -199,9 +211,15 @@ export class SeedSync {
    const challengeDigest=await hashText(row.nonce),ephemeralDigest=f.ch.ephemeralDigest;
    const items=[],results=[];
    try{
+    // One read for the whole pull, not one per entry: a single request may carry
+    // every entry, and a per-entry read would put a thousand queries in it. The
+    // rows come back in one snapshot, so a rotation between check and decrypt
+    // still cannot seal a new seed under an old version.
+    const asked=[...new Set(requested.map(e=>e.entryId))];
+    const rows=await this.#seedsFor(row.owner_id,asked,'entry_id,envelope,seed_version,algorithm,digits,period,seed_bytes');
+    const byEntry=new Map(rows.map(r=>[r.entry_id,r]));
     for(const e of requested){
-     // Version and envelope are read in ONE query, so a rotation between check and decrypt cannot seal a new seed under an old version.
-     const r=await this.db.prepare('SELECT envelope,seed_version,algorithm,digits,period,seed_bytes FROM totp_seeds WHERE owner_id=?1 AND entry_id=?2').bind(row.owner_id,e.entryId).first();
+     const r=byEntry.get(e.entryId);
      if(!r){results.push({entryId:e.entryId,status:'removed'});continue;}
      if(r.seed_version!==e.seedVersion){results.push({entryId:e.entryId,status:'stale',seedVersion:r.seed_version});continue;}
      if(representable(r)){results.push({entryId:e.entryId,status:'unsupported'});continue;}
@@ -212,10 +230,25 @@ export class SeedSync {
       secret=base64urlDecode(p.secret,Math.floor(p.secret.length*6/8));
       if(!secret||secret.length<10||secret.length>128||secret.length!==r.seed_bytes)throw new Error('bad');
      }catch{secret?.fill(0);results.push({entryId:e.entryId,status:'unsupported'});continue;}
-     // Revalidate after decrypt: the exact version and envelope must still be current.
-     const live=await this.db.prepare('SELECT 1 x FROM totp_seeds WHERE owner_id=?1 AND entry_id=?2 AND seed_version=?3 AND envelope=?4').bind(row.owner_id,e.entryId,e.seedVersion,r.envelope).first();
-     if(!live){secret.fill(0);results.push({entryId:e.entryId,status:'stale'});continue;}
-     items.push({entryId:e.entryId,meta:{algorithm:r.algorithm,digits:r.digits,period:r.period},aad:{ownerId:row.owner_id,deviceId:row.device_id,epoch:row.epoch,entryId:e.entryId,seedVersion:e.seedVersion,algorithm:r.algorithm,digits:r.digits,period:r.period},secret});
+     items.push({entryId:e.entryId,envelope:r.envelope,meta:{algorithm:r.algorithm,digits:r.digits,period:r.period},aad:{ownerId:row.owner_id,deviceId:row.device_id,epoch:row.epoch,entryId:e.entryId,seedVersion:e.seedVersion,algorithm:r.algorithm,digits:r.digits,period:r.period},secret});
+    }
+    // Revalidate every version and envelope against what was just decrypted,
+    // before anything is sealed. A one-entry pull is one read, so a rotation
+    // during it releases nothing. A whole vault spans several id-filtered reads,
+    // so this is not atomic: a rotation landing between chunks can still release
+    // an earlier chunk at the version that chunk was read at. That self-heals -
+    // the sealed row carries that version, the next snapshot lists the newer one,
+    // and the client pulls it again.
+    if(items.length){
+     const current=await this.#seedsFor(row.owner_id,items.map(i=>i.entryId),'entry_id,seed_version,envelope');
+     const now=new Map(current.map(r=>[r.entry_id,r]));
+     for(const i of items){
+      const r=now.get(i.entryId);
+      if(!r||r.seed_version!==i.aad.seedVersion||r.envelope!==i.envelope){
+       for(const x of items)x.secret.fill(0);
+       return {ownerId:row.owner_id,deviceId:row.device_id,epoch:row.epoch,challengeDigest,serverPublicKey:null,results:[{entryId:i.entryId,status:'stale'}]};
+      }
+     }
     }
     // A revoke or generation bump racing the decrypts must not release anything.
     if(!await this.#live(row)){await this.#event(row.owner_id,row.key_id,'denied','revoked-during-read');return undefined;}
@@ -225,6 +258,17 @@ export class SeedSync {
     return {ownerId:row.owner_id,deviceId:row.device_id,epoch:row.epoch,challengeDigest,serverPublicKey:sealed.serverPublicKey,results:[...results,...entries]};
    }finally{for(const i of items)i.secret.fill(0);}
   }catch{return;}
+ }
+ // The rows for exactly these entries, in as few reads as the bind limit allows.
+ // Filtering by id keeps a one-entry pull from scanning the owner's whole seed
+ // table, and chunking keeps a whole-vault pull inside the parameter limit.
+ async #seedsFor(ownerId,ids,columns){
+  const out=[],CHUNK=90;
+  for(let i=0;i<ids.length;i+=CHUNK){
+   const part=ids.slice(i,i+CHUNK),holes=part.map((_,j)=>'?'+(j+2)).join(',');
+   out.push(...(await this.db.prepare(`SELECT ${columns} FROM totp_seeds WHERE owner_id=?1 AND entry_id IN (${holes})`).bind(ownerId,...part).all()).results);
+  }
+  return out;
  }
  // Definitive key status WITHOUT a live session (a remotely signed-out device has none). Possession of the enrolled key is the only authority.
  // Begin has one shape for every input (unknown, revoked, rate-limited all look the same). Finish spends the one-use challenge first and then

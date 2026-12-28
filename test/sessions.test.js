@@ -68,6 +68,17 @@ test('atomic rate buckets reset and isolate keys', async () => {
   const { db } = await setup();
   assert.equal((await takeRateLimit(db, 'a', { now: NOW, limit: 1 })).allowed, true);
   assert.equal((await takeRateLimit(db, 'a', { now: NOW, limit: 1 })).allowed, false);
+  // A weighted charge prices a request by what it carries: the same bucket can
+  // take one big call or many small ones, and the window is what bounds it.
+  const w = database();
+  try {
+    assert.equal((await takeRateLimit(w, 'w', { now: NOW, limit: 10, weight: 4 })).allowed, true);
+    assert.equal((await takeRateLimit(w, 'w', { now: NOW, limit: 10, weight: 4 })).allowed, true);
+    assert.equal((await takeRateLimit(w, 'w', { now: NOW, limit: 10, weight: 4 })).allowed, true, 'a call that starts under the limit lands');
+    assert.equal((await takeRateLimit(w, 'w', { now: NOW, limit: 10, weight: 4 })).allowed, false, 'over the budget');
+    assert.equal((await takeRateLimit(w, 'w', { now: NOW + 60000, limit: 10, weight: 4 })).allowed, true, 'next window');
+    await assert.rejects(() => takeRateLimit(w, 'w', { now: NOW, weight: 0 }));
+  } finally { w.sqlite.close(); }
   assert.equal((await takeRateLimit(db, 'b', { now: NOW, limit: 1 })).allowed, true);
   assert.equal((await takeRateLimit(db, 'a', { now: NOW + 60000, limit: 1 })).allowed, true);
   db.sqlite.close();

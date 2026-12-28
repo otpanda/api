@@ -81,14 +81,24 @@ export async function ownerForIdentity(db, issuer, subject, now) {
 
 // Atomic per-key fixed-window limiter. Call before expensive operations.
 // bucketKey must be server-derived (never a user-selected owner/IP string).
-export async function takeRateLimit(db, bucketKey, { now = Date.now(), limit = 30, windowMs = 60_000 } = {}) {
+// [weight] charges one call more than one unit, for a request whose cost is what
+// it carries rather than that it happened: a seed pull is priced by the seeds in
+// it, so one request can take a whole vault without the budget depending on how
+// the client happened to chunk it.
+export async function takeRateLimit(db, bucketKey, { now = Date.now(), limit = 30, windowMs = 60_000, weight = 1 } = {}) {
   if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(windowMs) || windowMs < 1 || !Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(now + windowMs)) throw new TypeError('Invalid rate limit configuration');
+  // A weight above the limit could land in one call on a fresh bucket, where the
+  // insert has no guard to test it against.
+  if (!Number.isSafeInteger(weight) || weight < 1 || weight > limit) throw new TypeError('Invalid rate limit weight');
   const window = Math.floor(now / windowMs) * windowMs;
   const key = await hashText(bucketKey);
-  const row = await db.prepare('INSERT INTO rate_buckets (bucket_key, count, resets_at) VALUES (?1, 1, ?2) ON CONFLICT(bucket_key) DO UPDATE SET count = CASE WHEN resets_at <= ?3 THEN 1 ELSE count + 1 END, resets_at = CASE WHEN resets_at <= ?3 THEN ?2 ELSE resets_at END WHERE resets_at <= ?3 OR count < ?4 RETURNING count, resets_at')
-    .bind(key, window + windowMs, now, limit).first();
+  const row = await db.prepare('INSERT INTO rate_buckets (bucket_key, count, resets_at) VALUES (?1, ?5, ?2) ON CONFLICT(bucket_key) DO UPDATE SET count = CASE WHEN resets_at <= ?3 THEN ?5 ELSE count + ?5 END, resets_at = CASE WHEN resets_at <= ?3 THEN ?2 ELSE resets_at END WHERE resets_at <= ?3 OR count < ?4 RETURNING count, resets_at')
+    .bind(key, window + windowMs, now, limit, weight).first();
   // A denied request must not write again. Read the stored reset time so
   // clock rollback or an existing longer window cannot shorten Retry-After.
   const reset = row ?? await db.prepare('SELECT resets_at FROM rate_buckets WHERE bucket_key = ?1').bind(key).first();
-  return { allowed: row != null && row.count <= limit, retryAfter: Math.max(1, Math.ceil(((reset?.resets_at ?? window + windowMs) - now) / 1000)) };
+  // The write's own WHERE decided admission, so a row came back only for a call
+  // that was allowed; with a weight above one, count can pass the limit by the
+  // weight of the call that just landed and must still be allowed.
+  return { allowed: row != null, retryAfter: Math.max(1, Math.ceil(((reset?.resets_at ?? window + windowMs) - now) / 1000)) };
 }
