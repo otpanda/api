@@ -38,26 +38,42 @@ jobs:
           set -euo pipefail
           config=qualification/sharing/wrangler.json
           name="otpanda-sharing-qual-${GITHUB_RUN_ID}"
+          sub=otpanda-test
+          if [ "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d ]; then sub=otpanda-qualification; fi
           dbid=''
-          cleanup_failed=0
           deployed=0
-          cleanup() {
-            result=$?
+          cleanup_failed=0
+          # Whatever the current attempt holds is deleted here: after a pass, after a failure,
+          # and on an interrupted job through the EXIT trap.
+          release_resources() {
             set +e
             if [ "$deployed" = 1 ]; then
               node qualification/sharing/delete-worker.mjs || cleanup_failed=1
+              deployed=0
             fi
             if [ -n "$dbid" ]; then
               node qualification/sharing/delete-database.mjs "$dbid" || cleanup_failed=1
+              dbid=''
             fi
-            if [ "$cleanup_failed" != 0 ]; then exit 1; fi
-            exit "$result"
           }
-          trap cleanup EXIT
-          npx wrangler d1 create "$name" --config "$config" > qualification/sharing/database-create.txt
-          dbid=$(node -e 'const fs=require("fs");const x=fs.readFileSync("qualification/sharing/database-create.txt","utf8");const m=x.match(/"database_id"\s*:\s*"([0-9a-f-]{36})"/);if(m)process.stdout.write(m[1])')
-          test -n "$dbid"
-          node - "$dbid" "$name" <<'JS'
+          trap 'status=$?; release_resources; if [ "$cleanup_failed" != 0 ]; then exit 1; fi; exit "$status"' EXIT
+          # A first attempt can meet an edge error page instead of the Worker (a 5xx that is
+          # not the fixture's JSON answer). The driver reports that as exit 75 rather than
+          # replaying the mutating request, because the fixture's one-shot guard does not span
+          # isolates and a replay could double-write. The whole attempt is retried here with a
+          # fresh database and Worker, so each attempt starts from nothing. Every other exit
+          # is a verdict and is passed straight through: a real failure never gets a second go.
+          max_attempts=3
+          attempt=1
+          while :; do
+            echo "Sharing qualification attempt $attempt of $max_attempts"
+            npx wrangler d1 create "$name" --config "$config" > qualification/sharing/database-create.txt
+            dbid=$(node -e 'const fs=require("fs");const x=fs.readFileSync("qualification/sharing/database-create.txt","utf8");const m=x.match(/"database_id"\s*:\s*"([0-9a-f-]{36})"/);if(m)process.stdout.write(m[1])')
+            test -n "$dbid"
+            # The heredoc body and its terminator sit at the block's own indent: a shell
+            # here-document ends only on a line that is exactly the delimiter, so it cannot be
+            # indented along with the loop around it.
+            node - "$dbid" "$name" <<'JS'
           const fs=require('fs'),crypto=require('crypto');
           const p='qualification/sharing/wrangler.json',x=JSON.parse(fs.readFileSync(p));
           x.name=process.argv[3];
@@ -66,15 +82,24 @@ jobs:
           x.d1_databases[0].database_name=process.argv[3];
           fs.writeFileSync(p,JSON.stringify(x,null,2));
           JS
-          npx wrangler d1 migrations apply "$name" --remote --config "$config"
-          # Set before deploy so an interrupted upload is still cleaned up.
-          deployed=1
-          npx wrangler deploy --config "$config"
-          sleep 20
-          prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/sharing/wrangler.json")).vars.FIXTURE_PREFIX)')
-          sub=otpanda-test
-          if [ "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d ]; then sub=otpanda-qualification; fi
-          node qualification/sharing/driver.mjs "https://$name.$sub.workers.dev/$prefix"
+            npx wrangler d1 migrations apply "$name" --remote --config "$config"
+            # Set before deploy so an interrupted upload is still cleaned up.
+            deployed=1
+            npx wrangler deploy --config "$config"
+            sleep 20
+            prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("qualification/sharing/wrangler.json")).vars.FIXTURE_PREFIX)')
+            status=0
+            node qualification/sharing/driver.mjs "https://$name.$sub.workers.dev/$prefix" || status=$?
+            release_resources
+            if [ "$cleanup_failed" != 0 ]; then exit 1; fi
+            if [ "$status" = 0 ]; then break; fi
+            if [ "$status" = 75 ] && [ "$attempt" -lt "$max_attempts" ]; then
+              attempt=$((attempt+1))
+              sleep 5
+              continue
+            fi
+            exit "$status"
+          done
       - name: Preserve synthetic results
         if: always()
         uses: actions/upload-artifact@v4

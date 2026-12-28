@@ -24,9 +24,10 @@ function run(driver, base) {
   mkdirSync(join(cwd, 'qualification', 'sharing'), { recursive: true });
   return new Promise(resolve => {
     const child = spawn(process.execPath, [driver, base], { cwd });
-    let err = '';
+    let err = '', out = '';
     child.stderr.on('data', d => { err += d; });
-    child.on('close', code => resolve({ code, err }));
+    child.stdout.on('data', d => { out += d; });
+    child.on('close', code => resolve({ code, err, out }));
   });
 }
 
@@ -140,6 +141,48 @@ test('a JSON 404 from the worker is never retried', async () => {
     const r = await run(sharing, base);
     assert.notEqual(r.code, 0);
     assert.match(r.err, /Sharing qualification failed, HTTP 404/);
+    assert.equal(posted, 1, 'a worker answer is measured, not retried');
+  });
+});
+
+test('an edge 5xx is signalled as retryable and never replayed in place', async () => {
+  let posted = 0;
+  await withServer((req, res) => {
+    if (req.url.endsWith('/run') && req.method === 'GET') { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    if (req.url.endsWith('/run') && req.method === 'POST') {
+      posted++;
+      // Cloudflare's error page for a Worker that threw or ran out of resources.
+      res.writeHead(500, {'content-type':'text/html; charset=UTF-8'});
+      return res.end('<html><body><h1>Error 1101</h1><p>Worker threw exception. error code: 1101</p><p>Ray ID: 9f2c</p></body></html>');
+    }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.equal(r.code, 75, 'the step needs a distinct signal to retry against fresh resources');
+    assert.match(r.err, /"transient":"edge-5xx"/);
+    assert.match(r.err, /"edgeCode":1101/);
+    assert.match(r.err, /"status":500/);
+    assert.equal(posted, 1, 'the mutating POST is never replayed in place');
+    assert.ok(!r.err.includes('Ray ID'), 'no body content in the evidence');
+    assert.ok(!r.err.includes('qualification-test'), 'no fixture prefix in the evidence');
+  });
+});
+
+test('a JSON 500 from the worker is a verdict and is not retried', async () => {
+  let posted = 0;
+  await withServer((req, res) => {
+    if (req.url.endsWith('/run') && req.method === 'GET') { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    if (req.url.endsWith('/run') && req.method === 'POST') {
+      posted++;
+      res.writeHead(500, {'content-type':'application/json'});
+      return res.end(JSON.stringify({synthetic:true, pass:false, fatal:'boom'}));
+    }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(sharing, base);
+    assert.notEqual(r.code, 0);
+    assert.notEqual(r.code, 75, 'the fixture answering is a verdict, not a transient');
+    assert.match(r.err, /Sharing qualification failed, HTTP 500/);
     assert.equal(posted, 1, 'a worker answer is measured, not retried');
   });
 });
