@@ -9,18 +9,27 @@ import {secretHash} from './seed-sync-signin.js';
 import {verifySeedSyncProof,verifySeedSyncDisableNotice,PROOF_TTL} from './seed-sync-proof.js';
 import {importClientEphemeral,sealBatch,sha256Hex} from './seed-sync-seal.js';
 import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as MA} from './session-method.js';
-export const SNAPSHOT_CAP=1000,
-// One pull request may carry every entry the snapshot lists. The offline setup
-// has to be all-or-nothing - a partial local set cannot exist - and a chunked
-// pull cannot promise that: any later chunk can be refused (app#580, the owner's
-// requirement of one request delivering all of it). Bounded by SNAPSHOT_CAP,
-// which is what the snapshot itself will list, so the two cannot disagree.
-MAX_PULL=SNAPSHOT_CAP,
+// Rows one snapshot page carries. This is a PAGE size, not a ceiling on a vault: a client reads as
+// many pages as it needs (see the cursor contract in docs/seed-sync.md), so the page stays small
+// enough that one answer and one request's CPU are short.
+export const SNAPSHOT_CAP=100,
+// Entries one signed pull request may carry. This is a bound on a REQUEST, not on an account: an
+// account has no ceiling on how many entries it can hold offline (the owner rejected one, Dec 25:
+// "Limits should be way higher than we ever expect to need"). A client pulls a large vault as several
+// batches of this size and publishes once at the end (app#748), so a big vault costs more requests and
+// never a refusal. The number is where the Free plan's per-invocation budget lands: 50 D1 queries per
+// invocation and 10 ms CPU, against a pull that reads ids in chunks of 90, plus its own bookkeeping.
+MAX_PULL=100,
 // A pull is charged by the seeds it carries, not by that it happened. The owner
 // rejected a tight cap on offline codes (Dec 25: "Limits should be way higher
 // than we ever expect to need"), so this is headroom, not a product limit: a
 // whole vault per request, ten of them a minute, and a retry is never refused.
-SEED_PULL_BUDGET=10000,TOMBSTONE_LIMIT=200,TOMBSTONE_RETENTION=30*86400000,MAX_ACTIVE_KEYS=20,MAX_KEY_CHALLENGES=8,KEY_PULLS_PER_MINUTE=12,MAX_ENROLL_CHALLENGES=32;
+SEED_PULL_BUDGET=10000,TOMBSTONE_LIMIT=200,TOMBSTONE_RETENTION=30*86400000,MAX_ACTIVE_KEYS=20,MAX_KEY_CHALLENGES=8,
+// Begins per minute per (purpose, key). Every page and every batch is a begin, so this is a pacing
+// limit, not a size limit: a large vault needs many pages and many batches, and a client that reaches
+// it waits and carries on rather than failing. Twelve a minute made it a size limit - twelve pages
+// capped an account at 1,200 entries - which is exactly the ceiling the owner rejected.
+KEY_PULLS_PER_MINUTE=200,MAX_ENROLL_CHALLENGES=32;
 export const ALGORITHMS=Object.freeze(['SHA-1','SHA-256','SHA-512']);
 const keyText=j=>JSON.stringify({kty:j.kty,crv:j.crv,x:j.x,y:j.y});
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
