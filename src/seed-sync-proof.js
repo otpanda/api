@@ -12,6 +12,7 @@ export const PURPOSE_FIELDS=Object.freeze({
  'seed-sync-enroll':['ownerId','keyId','installId','generation','challenge','actionDigest','expiresAt'],
  'seed-sync-snapshot':['ownerId','keyId','deviceId','generation','epoch','challenge','expiresAt'],
  'seed-sync-revoke':['ownerId','keyId','deviceId','generation','challenge','expiresAt'],
+ 'seed-sync-ready':['ownerId','keyId','deviceId','generation','challenge','expiresAt'],
  'seed-sync-status':['keyId','challenge','expiresAt'],
  'seed-sync-batch':['ownerId','keyId','deviceId','generation','epoch','challenge','ephemeralDigest','entriesDigest','expiresAt'],
 });

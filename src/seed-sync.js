@@ -316,6 +316,25 @@ export class SeedSync {
    return {revoked:true};
   }catch{return;}
  }
+ // Offline setup finished: the install published the whole set it was served in one atomic save, so the server can
+ // answer "works offline" for this key from now on. Key-signed like every other write (a live session alone cannot
+ // claim it), one use per challenge, and idempotent afterwards: the first time is kept, a revoked key or a changed
+ // generation sets nothing, and the flag only ever moves forward until the key itself is revoked.
+ async readyBegin({user,keyId}){
+  try{const c=await this.#beginSigned('seed-sync-ready',{user,keyId,epoch:0});
+   return c?{token:c.token,challenge:{ownerId:user.ownerId,keyId,deviceId:user.deviceId,generation:user.generation,challenge:c.nonce,expiresAt:c.expiresAt}}:undefined;}catch{return;}
+ }
+ async readyFinish({user,token,signature}){
+  try{
+   const f=await this.#finishSigned('seed-sync-ready',{user,token,signature},r=>({ownerId:r.owner_id,keyId:r.key_id,deviceId:r.device_id,generation:r.generation,challenge:r.nonce,expiresAt:r.expires_at}));
+   if(!f)return;if(f.error)return f;
+   const marked=await this.db.prepare('UPDATE seed_sync_keys SET seeds_ready_at=?1 WHERE key_id=?2 AND owner_id=?3 AND generation=?4 AND revoked_at IS NULL AND seeds_ready_at IS NULL').bind(this.now(),f.row.key_id,user.ownerId,f.row.generation).run();
+   const row=await this.db.prepare('SELECT seeds_ready_at FROM seed_sync_keys WHERE key_id=?1 AND owner_id=?2').bind(f.row.key_id,user.ownerId).first();
+   if(!row||row.seeds_ready_at==null)return;
+   if(marked.meta.changes>=1)await this.#event(user.ownerId,f.row.key_id,'ready');
+   return {ready:true,seedsReadyAt:row.seeds_ready_at};
+  }catch{return;}
+ }
  // The caller needs a live Android session for the same owner, but cannot
  // select authority through it: the old enrollment's key must have signed
  // this exact immutable tuple before it was erased locally.

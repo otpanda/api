@@ -246,6 +246,29 @@ test('own-install revoke is key-signed with a derived reason; there is no sessio
   assert.deepEqual(await f.svc.snapshotFinish({user:f.user,token:s.token,signature:await f.sign('seed-sync-snapshot',s.challenge)}),{error:'key-revoked'});
   assert.equal(f.sq.prepare('SELECT last_device_id d FROM seed_sync_keys').get().d,f.user.deviceId,'last device recorded');
  }finally{f.close();}});
+test('offline ready: key-signed, one use per challenge, idempotent, and only a live key of this generation keeps it',async()=>{
+ const f=await fixture();try{
+  const {keyId}=await f.enroll();
+  const flag=id=>f.sq.prepare('SELECT seeds_ready_at t FROM seed_sync_keys WHERE key_id=?').get(id).t;
+  assert.equal(flag(keyId),null,'an enrolled key is not offline-ready before the install published the whole set');
+  assert.equal(await f.svc.readyBegin({user:{ownerId:'other',deviceId:'dev',generation:0},keyId}),undefined,'another owner cannot begin');
+  assert.equal(await f.svc.readyBegin({user:f.user,keyId:'unknown'}),undefined);
+  const c=await f.svc.readyBegin({user:f.user,keyId});
+  assert.equal(await f.svc.readyFinish({user:f.user,token:c.token,signature:await f.sign('seed-sync-snapshot',{...c.challenge,epoch:0})}),undefined,'a signature for another purpose sets nothing');
+  assert.equal(flag(keyId),null);
+  const c2=await f.svc.readyBegin({user:f.user,keyId});
+  assert.deepEqual(await f.svc.readyFinish({user:f.user,token:c2.token,signature:await f.sign('seed-sync-ready',c2.challenge)}),{ready:true,seedsReadyAt:NOW});
+  assert.equal(await f.svc.readyFinish({user:f.user,token:c2.token,signature:await f.sign('seed-sync-ready',c2.challenge)}),undefined,'one use');
+  f.setNow(NOW+60);
+  const c3=await f.svc.readyBegin({user:f.user,keyId});
+  assert.deepEqual(await f.svc.readyFinish({user:f.user,token:c3.token,signature:await f.sign('seed-sync-ready',c3.challenge)}),{ready:true,seedsReadyAt:NOW},'the first time it became ready is kept');
+  assert.equal(f.sq.prepare("SELECT count(*) n FROM seed_sync_events WHERE kind='ready'").get().n,1,'the audit records it once');
+  f.sq.prepare("UPDATE seed_sync_keys SET revoked_at=?1,revoked_reason='disabled'").run(NOW+120);
+  const c4=await f.svc.readyBegin({user:f.user,keyId});
+  assert.deepEqual(await f.svc.readyFinish({user:f.user,token:c4.token,signature:await f.sign('seed-sync-ready',c4.challenge)}),{error:'key-revoked'},'a revoked key cannot claim it, and the definitive answer is signed');
+  const kp2=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']),{keyId:keyId2}=await f.enroll(kp2,await pubJwk(kp2.publicKey));
+  assert.notEqual(keyId2,keyId);assert.equal(flag(keyId2),null,'a new enrollment starts untagged: the tag follows the key that published the set');
+ }finally{f.close();}});
 test('a session revoked while the batch is being read gets nothing, and no purge code',async()=>{
  const f=await fixture();try{
   const {keyId}=await f.enroll();await f.addEntry('a');
@@ -573,7 +596,7 @@ test('guard parity: whatever blocks the key INSERT also blocks the supersede, so
  }
 });
 test('key table writes are limited: no delete, no OR REPLACE, only audited UPDATE column sets (none clears revoked_at, so revocation is permanent)',async()=>{
- const {readdirSync}=await import('node:fs');const allowed=new Set(["revoked_at=?1,revoked_reason='remote'",'revoked_at=?5,revoked_reason=\'superseded\'',"revoked_at=?5,revoked_reason='remote'","revoked_at=?4,revoked_reason='remote'","revoked_at=?1,revoked_reason='disabled'",'revoked_at=?1,revoked_reason=?4','last_device_id=?2','last_used_at=?2']);
+ const {readdirSync}=await import('node:fs');const allowed=new Set(["revoked_at=?1,revoked_reason='remote'",'revoked_at=?5,revoked_reason=\'superseded\'',"revoked_at=?5,revoked_reason='remote'","revoked_at=?4,revoked_reason='remote'","revoked_at=?1,revoked_reason='disabled'",'revoked_at=?1,revoked_reason=?4','last_device_id=?2','last_used_at=?2','seeds_ready_at=?1']);
  let seen=0;
  for(const n of readdirSync(new URL('../src/',import.meta.url))){
   const t=readFileSync(new URL('../src/'+n,import.meta.url),'utf8');

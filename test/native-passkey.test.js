@@ -184,10 +184,12 @@ test('same-install re-sign-in: the new session\'s grant links it to the install\
  const c=await svc.enrollBeginWithGrant({user:user1,installId:k.installId,keyId:k.keyId,publicJwk:k.jwk,grant:d1.seed_enroll_grant,secret:k.secret});assert.ok(c);
  const sig=base64urlEncode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},k.kp.privateKey,seedSyncProofMessage('seed-sync-enroll',c.challenge))));
  assert.deepEqual(await svc.enrollFinish({user:user1,token:c.token,signature:sig}),{keyId:k.keyId});
+ // The install has published the whole set it was served, so the server can answer "works offline" for its key.
+ await f.db.prepare('UPDATE seed_sync_keys SET seeds_ready_at=?1 WHERE key_id=?2').bind(NOW,k.keyId).run();
  // Same install signs in again: a new session with its own grant, no re-enrollment.
  const k2=await deviceKey(),d2=await (await signInEnrolling(f,await newKey(),k2,{assertion:{counter:2}})).json(),user2=userOf(f,d2);
  assert.notEqual(d2.device_id,d1.device_id);
- const tag=async(dev)=>(await f.db.prepare('SELECT EXISTS(SELECT 1 FROM seed_sync_keys k WHERE k.owner_id=?1 AND k.revoked_at IS NULL AND (k.enrolled_device_id=?2 OR k.last_device_id=?2)) t').bind(f.account.ownerId,dev).first()).t;
+ const tag=async(dev)=>(await f.db.prepare('SELECT EXISTS(SELECT 1 FROM seed_sync_keys k WHERE k.owner_id=?1 AND k.revoked_at IS NULL AND k.generation=(SELECT s.generation FROM account_security s WHERE s.owner_id=k.owner_id) AND k.seeds_ready_at IS NOT NULL AND (k.enrolled_device_id=?2 OR k.last_device_id=?2)) t').bind(f.account.ownerId,dev).first()).t;
  assert.equal(await tag(d2.device_id),0,'the new session starts untagged');
  assert.equal(await svc.linkSessionWithGrant({user:user2,keyId:k.keyId,grant:'otpda_'+'A'.repeat(48),secret:k2.secret}),undefined,'unknown grant');
  assert.equal(await svc.linkSessionWithGrant({user:user2,keyId:k.keyId,grant:d2.seed_enroll_grant,secret:k.secret}),undefined,'the first sign-in secret cannot spend the new grant');
