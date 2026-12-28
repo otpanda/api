@@ -45,6 +45,15 @@ test('full flow on the real runtime: context, step-up with a real android assert
   const sf=await w.post('snapshot-finish',{signature:await w.sign('seed-sync-snapshot',sb.body.challenge),token:sb.body.token});assert.equal(sf.status,200,JSON.stringify(sf.body));
   assert.deepEqual(sf.body.entries.map(x=>x.entryId).sort(),['a','b']);const rev=sf.body.entries.find(x=>x.entryId==='a');assert.ok(Number.isSafeInteger(rev.seedVersion));
   assert.equal(JSON.stringify(sf.body).includes(base64urlEncode(Uint8Array.from({length:20},(_,i)=>i+1))),false,'no seed bytes in the snapshot');
+  // A paging client asks with a null cursor and is told where the next page starts; a bad cursor is refused
+  // before anything is read. A client that sends no cursor still gets the old reply, with no new key in it.
+  const sb2=await w.post('snapshot-begin',{epoch:1,keyId});assert.equal(sb2.status,200);
+  const pg=await w.post('snapshot-finish',{signature:await w.sign('seed-sync-snapshot',sb2.body.challenge),token:sb2.body.token,after:null});
+  assert.equal(pg.status,200,JSON.stringify(pg.body));assert.equal(pg.body.complete,true);assert.equal(pg.body.nextAfter,null);
+  assert.deepEqual(pg.body.entries.map(x=>x.entryId).sort(),['a','b']);
+  assert.equal('nextAfter' in sf.body,false,'a client that does not page sees no new key');
+  const sb3=await w.post('snapshot-begin',{epoch:1,keyId});assert.equal(sb3.status,200);
+  assert.equal((await w.post('snapshot-finish',{signature:await w.sign('seed-sync-snapshot',sb3.body.challenge),token:sb3.body.token,after:'../x'})).status,400);
   const eph=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']),raw=base64urlEncode(new Uint8Array(await crypto.subtle.exportKey('raw',eph.publicKey)));
   const entries=sf.body.entries.map(x=>({entryId:x.entryId,seedVersion:x.seedVersion}));
   const bb=await w.post('batch-begin',{entries,ephemeralKey:raw,epoch:1,keyId});assert.equal(bb.status,200,JSON.stringify(bb.body));

@@ -24,6 +24,10 @@ SEED_PULL_BUDGET=10000,TOMBSTONE_LIMIT=200,TOMBSTONE_RETENTION=30*86400000,MAX_A
 export const ALGORITHMS=Object.freeze(['SHA-1','SHA-256','SHA-512']);
 const keyText=j=>JSON.stringify({kty:j.kty,crv:j.crv,x:j.x,y:j.y});
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
+// A snapshot cursor is opaque to the client: the entry it resumes after, and the owner revision the
+// page was cut from, joined by a dot an entry id can never contain.
+const CURSOR=/^([A-Za-z0-9_-]{1,128})\.([0-9]{1,15})$/;
+const parseCursor=v=>{if(typeof v!=='string')return null;const m=CURSOR.exec(v);return m?{entryId:m[1],revision:Number(m[2])}:null;};
 const keyIdOk=v=>typeof v==='string'&&/^[0-9a-f]{32}$/.test(v);
 const installOk=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{22,64}$/.test(v);
 const epochOk=v=>Number.isSafeInteger(v)&&v>=0;
@@ -172,21 +176,42 @@ export class SeedSync {
   return {row,ch};
  }
  // Snapshot: no secrets. One statement reads revision and entries atomically (a revision never newer than the data).
- async snapshotFinish({user,token,signature}){
+ async snapshotFinish({user,token,signature,after}){
   try{
+   // The request shape refuses a malformed cursor before this runs; a caller that
+   // reaches the service directly is refused here explicitly. In both cases the
+   // one-use finish token is untouched, so a bad cursor never costs a retry.
+   const cursor=parseCursor(after);
+   if(after!==undefined&&after!==null&&!cursor)return {error:'invalid-request'};
    const f=await this.#finishSigned('seed-sync-snapshot',{user,token,signature},r=>({ownerId:r.owner_id,keyId:r.key_id,deviceId:r.device_id,generation:r.generation,epoch:r.epoch,challenge:r.nonce,expiresAt:r.expires_at}));
    if(!f||f.error)return f;
    const {row}=f,now=this.now();
    // Heal pre-migration rows first, so a pending row is never reported unsupported when a pull could fix it (otpanda/app#501).
    if(await this.metadataPending())await this.backfillMetadata();
-   const rows=(await this.db.prepare(`SELECT COALESCE(o.revision,0) AS revision,s.entry_id,s.seed_version,s.algorithm,s.digits,s.period,s.seed_bytes FROM accounts a LEFT JOIN seed_sync_owner o ON o.owner_id=a.owner_id LEFT JOIN totp_seeds s ON s.owner_id=a.owner_id WHERE a.owner_id=?1 ORDER BY s.entry_id LIMIT ${SNAPSHOT_CAP+1}`).bind(row.owner_id).all()).results;
+   // A paging client names the last entry it already has and the page starts after it. Without one
+   // this is exactly the single-page read it always was.
+   const paging=after!==undefined,resume=paging&&after!==null;
+   const rows=resume
+    ?(await this.db.prepare(`SELECT COALESCE(o.revision,0) AS revision,s.entry_id,s.seed_version,s.algorithm,s.digits,s.period,s.seed_bytes FROM accounts a LEFT JOIN seed_sync_owner o ON o.owner_id=a.owner_id LEFT JOIN totp_seeds s ON s.owner_id=a.owner_id WHERE a.owner_id=?1 AND s.entry_id>?2 ORDER BY s.entry_id LIMIT ${SNAPSHOT_CAP+1}`).bind(row.owner_id,cursor.entryId).all()).results
+    :(await this.db.prepare(`SELECT COALESCE(o.revision,0) AS revision,s.entry_id,s.seed_version,s.algorithm,s.digits,s.period,s.seed_bytes FROM accounts a LEFT JOIN seed_sync_owner o ON o.owner_id=a.owner_id LEFT JOIN totp_seeds s ON s.owner_id=a.owner_id WHERE a.owner_id=?1 ORDER BY s.entry_id LIMIT ${SNAPSHOT_CAP+1}`).bind(row.owner_id).all()).results;
+   // Pages belong to one snapshot: the cursor carries the owner revision the page was cut from, and a
+   // page whose snapshot has moved is refused. The revision is read by the page query itself (the LEFT
+   // JOIN brings the owner row along), never by a separate statement first: a write landing between a
+   // separate check and the page would otherwise be missed, and a mixed set could drop an entry yet
+   // still report complete, which the client would publish.
+   if(resume&&rows.length&&rows[0].revision!==cursor.revision)return {error:'snapshot-moved'};
+   const ownerRevision=resume?cursor.revision:(rows.length?rows[0].revision:0);
    const real=rows.filter(r=>r.entry_id!=null),complete=real.length<=SNAPSHOT_CAP,use=real.slice(0,SNAPSHOT_CAP),entries=[],unsupported=[];
    for(const r of use){const why=representable(r);if(why)unsupported.push({entryId:r.entry_id,reason:why});else entries.push({entryId:r.entry_id,seedVersion:r.seed_version,algorithm:r.algorithm,digits:r.digits,period:r.period});}
-   const revision=rows.length?rows[0].revision:0;
+   const revision=rows.length?rows[0].revision:ownerRevision;
    const tombstones=(await this.db.prepare('SELECT entry_id,revision FROM seed_sync_tombstones WHERE owner_id=?1 AND created_at>?2 ORDER BY revision DESC LIMIT ?3').bind(row.owner_id,now-TOMBSTONE_RETENTION,TOMBSTONE_LIMIT).all()).results.map(t=>({entryId:t.entry_id,revision:t.revision}));
    if(!await this.#live(row))return undefined;
    await this.db.prepare('UPDATE seed_sync_keys SET last_used_at=?2 WHERE key_id=?1').bind(row.key_id,now).run();
-   return {ownerId:row.owner_id,deviceId:row.device_id,epoch:row.epoch,challengeDigest:await hashText(row.nonce),revision,complete,maxBatch:MAX_PULL,entries,unsupported,tombstones};
+   const page={ownerId:row.owner_id,deviceId:row.device_id,epoch:row.epoch,challengeDigest:await hashText(row.nonce),revision,complete,maxBatch:MAX_PULL,entries,unsupported,tombstones};
+   // Only a paging client is told where the next page starts: a new key in the reply would make every
+   // deployed client reject the whole snapshot as a malformed answer.
+   if(paging)page.nextAfter=complete?null:`${use[use.length-1].entry_id}.${revision}`;
+   return page;
   }catch{return;}
  }
  async batchBegin({user,keyId,epoch,ephemeralKey,entries}){

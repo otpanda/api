@@ -25,12 +25,14 @@ async function fixture(){
  const addEntry=async(id,secretLen=20,over={})=>{sq.prepare("INSERT OR IGNORE INTO services(service_id,name) VALUES('custom-totp','A')").run();sq.prepare("INSERT INTO entries(entry_id,owner_id,service_id,label,created_at) VALUES(?,?,?,?,?)").run(id,'owner','custom-totp','L',NOW);return seeds.putSeed('owner',id,{secret:Uint8Array.from({length:secretLen},(_,i)=>i+1),algorithm:'SHA-1',digits:6,period:30,...over},NOW);};
  const enroll=async(k=kp,j=jwk,install=INSTALL,keyId=kid())=>{const action=await seedSyncEnrollAction({ownerId:'owner',installId:install,keyId,publicJwk:j,generation:0}),c=await svc.enrollBegin({user,installId:install,keyId,publicJwk:j,strongProof:{purpose:'step-up',ownerId:'owner',generation:0,credentialId:'cred',actionDigest:action,verifiedAt:now}});if(!c)return;const sig=base64urlEncode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},k.privateKey,seedSyncProofMessage('seed-sync-enroll',c.challenge))));return svc.enrollFinish({user,token:c.token,signature:sig});};
  const snapshot=async(keyId,epoch=1,sig)=>{const c=await svc.snapshotBegin({user,keyId,epoch});return svc.snapshotFinish({user,token:c.token,signature:sig??await sign('seed-sync-snapshot',c.challenge)});};
+ // A paging client: same challenge, plus the last entry id it already holds.
+ const snapshotPage=async(keyId,after,epoch=1)=>{const c=await svc.snapshotBegin({user,keyId,epoch});return svc.snapshotFinish({user,token:c.token,signature:await sign('seed-sync-snapshot',c.challenge),after});};
  // Native simulation: ephemeral key, signed batch, then open with the AAD built from the device's OWN ticket-checked context.
  const batch=async(keyId,entries,{epoch=1,tamper}={})=>{const eph=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']),raw=base64urlEncode(new Uint8Array(await crypto.subtle.exportKey('raw',eph.publicKey)));
   const c=await svc.batchBegin({user,keyId,epoch,ephemeralKey:raw,entries});if(!c)return {};
   if(tamper)tamper(c);
   const r=await svc.batchFinish({user,token:c.token,signature:await sign('seed-sync-batch',c.challenge)});return {c,r,eph,raw};};
- return {db,sq,svc,seeds,user,jwk,kp,sign,enroll,snapshot,batch,addEntry,setNow:n=>now=n,close:()=>sq.close()};
+ return {db,sq,svc,seeds,user,jwk,kp,sign,enroll,snapshot,snapshotPage,batch,addEntry,setNow:n=>now=n,close:()=>sq.close()};
 }
 test('triggers: version, revision and tombstones move inside the writing statement; cascades and account deletion work',async()=>{
  const f=await fixture();try{
@@ -707,4 +709,53 @@ test('a whole vault pulls in one request, and the seed budget is headroom, not a
   // full pull inside the same minute is still allowed.
   const again=await f.batch(keyId,wanted);
   assert.ok(again.r,'a retry inside the minute is not refused');
+ }finally{f.close();}});
+
+test('a page starts after the entry the client names, and only a paging client is told where the next page starts',async()=>{
+ const f=await fixture();try{
+  const {keyId}=await f.enroll();
+  for(const id of ['a','b','c','d'])await f.addEntry(id);
+  const rev=()=>f.sq.prepare("SELECT revision r FROM seed_sync_owner WHERE owner_id='owner'").get().r;
+  // A client that does not page gets exactly the reply it always got: no new key at all.
+  const plain=await f.snapshot(keyId);
+  assert.equal('nextAfter' in plain,false);
+  assert.deepEqual(plain.entries.map(e=>e.entryId),['a','b','c','d']);
+  // A paging client resumes after the last id it already holds, with the revision the page came from.
+  const page=await f.snapshotPage(keyId,`b.${rev()}`);
+  assert.deepEqual(page.entries.map(e=>e.entryId),['c','d']);
+  assert.equal(page.complete,true);
+  assert.equal(page.nextAfter,null);
+  // Past the last entry there is nothing left, and the page is still a well-formed complete answer.
+  const past=await f.snapshotPage(keyId,`d.${rev()}`);
+  assert.deepEqual(past.entries,[]);
+  assert.equal(past.complete,true);
+  assert.equal(past.nextAfter,null);
+  // A malformed cursor is refused explicitly, and it costs nothing: the same one-use token still works.
+  const c=await f.svc.snapshotBegin({user:f.user,keyId,epoch:1});
+  const sig=await f.sign('seed-sync-snapshot',c.challenge);
+  assert.deepEqual(await f.svc.snapshotFinish({user:f.user,token:c.token,signature:sig,after:'../x'}),{error:'invalid-request'});
+  const after=await f.svc.snapshotFinish({user:f.user,token:c.token,signature:sig,after:null});
+  assert.deepEqual(after.entries.map(e=>e.entryId),['a','b','c','d'],'the bad cursor did not burn the token');
+  // A page whose snapshot moved is refused, so a client cannot publish a vault it never fully saw.
+  const moved=await f.snapshotPage(keyId,`b.${rev()}`);
+  assert.deepEqual(moved.entries.map(e=>e.entryId),['c','d']);
+  await f.addEntry('aa');
+  const stale=await f.snapshotPage(keyId,`b.${rev()-1}`);
+  assert.deepEqual(stale,{error:'snapshot-moved'});
+ }finally{f.close();}});
+test('a vault above the snapshot cap is paged, not truncated',async()=>{
+ const f=await fixture();try{
+  const {keyId}=await f.enroll();
+  const ids=Array.from({length:1001},(_,i)=>'k'+String(i).padStart(4,'0'));
+  for(const id of ids)await f.addEntry(id);
+  // The first page asks with a null cursor: that is what tells the api this client pages.
+  const first=await f.snapshotPage(keyId,null,1);
+  assert.equal(first.complete,false,'there is more than one page');
+  assert.equal(first.entries.length,1000);
+  assert.equal(first.nextAfter,`${ids[999]}.${first.revision}`);
+  const second=await f.snapshotPage(keyId,first.nextAfter,1);
+  assert.equal(second.complete,true);
+  assert.deepEqual(second.entries.map(e=>e.entryId),[ids[1000]]);
+  // Every entry is listed exactly once across the pages.
+  assert.equal(new Set([...first.entries,...second.entries].map(e=>e.entryId)).size,1001);
  }finally{f.close();}});
