@@ -84,10 +84,11 @@ test('native Android routes are mounted in the auth-only entry: JSON, no CORS, n
  }finally{db.sqlite.close?.();}
 });
 test('native assetlinks serves only configured SHA-256 signer fingerprints; approve POST needs the API origin',async()=>{
- const db=database(),worker=createAuthOnlyWorker(),fp=Array.from({length:32},(_,i)=>(i*7%256).toString(16).padStart(2,'0').toUpperCase()).join(':'),env={...config(db),NATIVE_AUTH_ENABLED:'1',NATIVE_ASSET_FINGERPRINTS:fp},ctx={waitUntil(){}};
+ const db=database(),worker=createAuthOnlyWorker(),fp=Array.from({length:32},(_,i)=>(i*7%256).toString(16).padStart(2,'0').toUpperCase()).join(':'),fp2=Array.from({length:32},(_,i)=>(255-i*5%256).toString(16).padStart(2,'0').toUpperCase()).join(':'),env={...config(db),NATIVE_AUTH_ENABLED:'1',NATIVE_ASSET_FINGERPRINTS:fp+','+fp2},ctx={waitUntil(){}};
  try{
   const r=await worker.fetch(request('/.well-known/assetlinks.json'),env,ctx);assert.equal(r.status,200);
-  assert.deepEqual(await r.json(),[{relation:['delegate_permission/common.handle_all_urls'],target:{namespace:'android_app',package_name:'app.otpanda',sha256_cert_fingerprints:[fp]}}]);
+  // One statement per signer, so a validator that reads one fingerprint per target matches either build.
+  assert.deepEqual(await r.json(),[{relation:['delegate_permission/common.handle_all_urls'],target:{namespace:'android_app',package_name:'app.otpanda',sha256_cert_fingerprints:[fp]}},{relation:['delegate_permission/common.handle_all_urls'],target:{namespace:'android_app',package_name:'app.otpanda',sha256_cert_fingerprints:[fp2]}}]);
   const post={method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'x=1'};
   assert.equal((await worker.fetch(request('/auth/native/approve',post),env,ctx)).status,403);
   assert.equal((await worker.fetch(request('/auth/native/approve',{...post,headers:{...post.headers,Origin:APP}}),env,ctx)).status,403);
