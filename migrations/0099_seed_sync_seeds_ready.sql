@@ -2,17 +2,18 @@
 --
 -- "Works offline" is the server's answer, not a claim the client makes about
 -- itself: a session works offline while it holds an active seed-sync key that
--- has been served every code its install needs. The client says so once, with a
+-- has been served every code its install needs. The client says so with a
 -- key-signed seed-sync/ready after custody published the whole set in one
--- atomic save, so a half-published install never shows the tag.
+-- atomic save, so a half-published install never shows the tag. It sends it
+-- after EVERY completed whole-set publish, not only the first setup, so the tag
+-- also comes back after a later pull that finished the job.
 --
--- An install enrolled before this column existed keeps the tag it already had:
--- every one of them that was served a set has a last_used_at, which is when its
--- snapshot and pulls ran. A key enrolled but never served anything stays NULL
--- and is tagged by its next completed setup.
+-- There is deliberately no backfill. last_used_at is stamped at snapshot finish,
+-- which happens before any seed is served, so it cannot tell an install that
+-- completed its setup from one that only looked. A key that was enrolled before
+-- this column existed is tagged by its next completed publish, which the app
+-- sends unconditionally; nothing is inferred from history.
 ALTER TABLE seed_sync_keys ADD COLUMN seeds_ready_at INTEGER;
-
-UPDATE seed_sync_keys SET seeds_ready_at = last_used_at WHERE last_used_at IS NOT NULL;
 
 -- One more purpose: the signed finish that marks the install's setup complete. SQLite cannot alter a CHECK, so the
 -- challenge table is rebuilt the same way as the audit table below, keeping every row and both indexes.
