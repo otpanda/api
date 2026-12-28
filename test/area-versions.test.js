@@ -27,7 +27,10 @@ async function fx(){
 const bump=(before,after)=>AREA_NAMES.filter(a=>after[a]!==before[a]);
 
 test('each area moves on its own tables, and only that area',async()=>{const f=await fx();try{
- assert.deepEqual(f.versions(f.o),{entries:0,organization:0,sources:0,account:0},'a missing row reads as zero');
+ // Signing up writes the email and the passkey, so the account area is already above zero here.
+ // The other three have no row at all, which reads as zero.
+ const start=f.versions(f.o);
+ assert.deepEqual({entries:start.entries,organization:start.organization,sources:start.sources},{entries:0,organization:0,sources:0},'a missing row reads as zero');
 
  let before=f.versions(f.o);f.entry('e1');let after=f.versions(f.o);
  assert.deepEqual(bump(before,after),['entries']);
@@ -86,23 +89,37 @@ test('a recipient exclusion and a delegated grant move the affected account',asy
  assert.deepEqual(bump(before,after),['entries']);
 }finally{f.db.sqlite.close();}});
 
+test('the account area moves on the four tables the account read shows',async()=>{const f=await fx();try{
+ const moved=async(sql,...args)=>{const before=f.versions(f.o);f.exec(sql,...args);const after=f.versions(f.o);return bump(before,after);};
+ assert.deepEqual(await moved("UPDATE account_emails SET email='new@example.test' WHERE owner_id=?",f.o),['account'],'the email shown');
+ assert.deepEqual(await moved('INSERT INTO passkey_credentials(credential_id,owner_id,public_key,counter,transports,device_type,backed_up,created_at) VALUES (?,?,?,0,?,?,1,?)','cred1',f.o,new Uint8Array([1,2,3]),'[]','multiDevice',NOW),['account'],'a passkey add');
+ assert.deepEqual(await moved('UPDATE passkey_credentials SET revoked_at=? WHERE credential_id=?',NOW+1,'cred1'),['account'],'a passkey revoke');
+ assert.deepEqual(await moved('INSERT INTO provider_identities(identity_id,owner_id,provider,issuer,subject,email,created_at) VALUES (?,?,?,?,?,?,?)','g1',f.o,'google','https://accounts.google.com','sub-1','new@example.test',NOW),['account'],'a Google link');
+ assert.deepEqual(await moved('UPDATE provider_identities SET revoked_at=? WHERE identity_id=?',NOW+1,'g1'),['account'],'an unlink');
+ assert.deepEqual(await moved('INSERT INTO durable_device_keys(key_id,owner_id,public_jwk,public_key_digest,generation,created_at) VALUES (?,?,?,?,0,?)','k1',f.o,'{}','digest-1',NOW),['account'],'a recovery device add');
+ assert.deepEqual(await moved('UPDATE durable_device_keys SET revoked_at=? WHERE key_id=?',NOW+1,'k1'),['account'],'a recovery device revoke');
+ assert.deepEqual(await moved('DELETE FROM durable_device_keys WHERE key_id=?','k1'),['account']);
+ assert.deepEqual(await moved('UPDATE accounts SET created_at=created_at WHERE owner_id=?',f.o),['account']);
+}finally{f.db.sqlite.close();}});
+
 test('the route answers the versions it holds and which areas moved',async()=>{const f=await fx();try{
  f.entry('e1');f.exec('INSERT INTO sources(source_id,owner_id,kind,label,created_at) VALUES (?,?,?,?,?)','s1',f.o,'gmail','Mail',NOW);
  const fresh=await f.get(f.web.access);
  assert.equal(fresh.status,200);
  assert.equal(fresh.headers.get('cache-control'),'no-store');
  const body=await fresh.json();
- assert.deepEqual(body.versions,{entries:1,organization:0,sources:1,account:0});
+ assert.deepEqual(body.versions,{...f.versions(f.o),entries:1,sources:1},'the versions the server holds');
  assert.deepEqual(body.changed,AREA_NAMES,'a client with no versions refetches everything once');
 
- const current=await (await f.get(f.web.access,'?entries=1&organization=0&sources=1&account=0')).json();
+ const held=Object.entries({...body.versions,entries:1,sources:1}).map(([k,v])=>k+'='+v).join('&');
+ const current=await (await f.get(f.web.access,'?'+held)).json();
  assert.deepEqual(current.changed,[],'nothing moved since');
 
- const stale=await (await f.get(f.web.access,'?entries=0&organization=0&sources=1&account=0')).json();
+ const stale=await (await f.get(f.web.access,'?'+held.replace('entries=1','entries=0'))).json();
  assert.deepEqual(stale.changed,['entries'],'only the area that moved');
 
  f.exec('INSERT INTO personal_organization(viewer_id,revision,updated_at) VALUES (?,0,?)',f.o,NOW);
- assert.deepEqual((await (await f.get(f.web.access,'?entries=1&organization=0&sources=1&account=0')).json()).changed,['organization']);
+ assert.deepEqual((await (await f.get(f.web.access,'?'+held)).json()).changed,['organization']);
 }finally{f.db.sqlite.close();}});
 
 test('the route refuses a malformed version, an unknown area and unauthenticated callers',async()=>{const f=await fx();try{

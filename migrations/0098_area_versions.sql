@@ -256,3 +256,90 @@ CREATE TRIGGER area_account_update AFTER UPDATE ON accounts BEGIN
   WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
   ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
 END;
+
+-- A service row is never deleted today (no route removes one); the trigger is here
+-- so that a future delete cannot leave every entry showing a stale name or icon.
+CREATE TRIGGER area_service_delete AFTER DELETE ON services BEGIN
+  INSERT INTO area_versions(account_id,area,version,updated_at)
+  SELECT c.v,'entries',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT e.owner_id AS v FROM entries e WHERE e.service_id=OLD.service_id UNION SELECT r.recipient_id AS v FROM entries e JOIN entry_readers r ON r.entry_id=e.entry_id WHERE e.service_id=OLD.service_id AND r.revoked_at IS NULL) c
+  WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
+  ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
+END;
+
+-- The account area is what /v1/manage/account shows: the email, the passkey count,
+-- the Google link and its picture/name, and the recovery devices. Those live in
+-- four tables of their own, so the accounts row alone would go stale forever after
+-- a passkey add or revoke, a Google link or unlink, a recovery device add or
+-- revoke, or an email change.
+CREATE TRIGGER area_account_account_emails_insert AFTER INSERT ON account_emails BEGIN
+  INSERT INTO area_versions(account_id,area,version,updated_at)
+  SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT NEW.owner_id AS v) c
+  WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
+  ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER area_account_account_emails_update AFTER UPDATE ON account_emails BEGIN
+  INSERT INTO area_versions(account_id,area,version,updated_at)
+  SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT NEW.owner_id AS v) c
+  WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
+  ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER area_account_account_emails_delete AFTER DELETE ON account_emails BEGIN
+  INSERT INTO area_versions(account_id,area,version,updated_at)
+  SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT OLD.owner_id AS v) c
+  WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
+  ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER area_account_passkey_credentials_insert AFTER INSERT ON passkey_credentials BEGIN
+  INSERT INTO area_versions(account_id,area,version,updated_at)
+  SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT NEW.owner_id AS v) c
+  WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
+  ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER area_account_passkey_credentials_update AFTER UPDATE ON passkey_credentials BEGIN
+  INSERT INTO area_versions(account_id,area,version,updated_at)
+  SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT NEW.owner_id AS v) c
+  WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
+  ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER area_account_passkey_credentials_delete AFTER DELETE ON passkey_credentials BEGIN
+  INSERT INTO area_versions(account_id,area,version,updated_at)
+  SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT OLD.owner_id AS v) c
+  WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
+  ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER area_account_provider_identities_insert AFTER INSERT ON provider_identities BEGIN
+  INSERT INTO area_versions(account_id,area,version,updated_at)
+  SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT NEW.owner_id AS v) c
+  WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
+  ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER area_account_provider_identities_update AFTER UPDATE ON provider_identities BEGIN
+  INSERT INTO area_versions(account_id,area,version,updated_at)
+  SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT NEW.owner_id AS v) c
+  WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
+  ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER area_account_provider_identities_delete AFTER DELETE ON provider_identities BEGIN
+  INSERT INTO area_versions(account_id,area,version,updated_at)
+  SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT OLD.owner_id AS v) c
+  WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
+  ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER area_account_durable_device_keys_insert AFTER INSERT ON durable_device_keys BEGIN
+  INSERT INTO area_versions(account_id,area,version,updated_at)
+  SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT NEW.owner_id AS v) c
+  WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
+  ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER area_account_durable_device_keys_update AFTER UPDATE ON durable_device_keys BEGIN
+  INSERT INTO area_versions(account_id,area,version,updated_at)
+  SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT NEW.owner_id AS v) c
+  WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
+  ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
+END;
+CREATE TRIGGER area_account_durable_device_keys_delete AFTER DELETE ON durable_device_keys BEGIN
+  INSERT INTO area_versions(account_id,area,version,updated_at)
+  SELECT c.v,'account',1,CAST(strftime('%s','now') AS INTEGER)*1000 FROM (SELECT OLD.owner_id AS v) c
+  WHERE EXISTS(SELECT 1 FROM accounts a WHERE a.owner_id=c.v)
+  ON CONFLICT(account_id,area) DO UPDATE SET version=version+1,updated_at=excluded.updated_at;
+END;
