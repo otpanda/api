@@ -49,23 +49,38 @@ jobs:
           dbid=''
           cleanup_failed=0
           deployed=0
-          cleanup() {
-            result=$?
+          # Whatever the current attempt holds is released here: after a pass, after a failure, and
+          # on an interrupted job through the EXIT trap.
+          release_resources() {
             set +e
             if [ "$deployed" = 1 ]; then
               node $dir/delete-worker.mjs || cleanup_failed=1
+              deployed=0
             fi
             if [ -n "$dbid" ]; then
               node $dir/delete-database.mjs "$dbid" || cleanup_failed=1
+              dbid=''
             fi
-            if [ "$cleanup_failed" != 0 ]; then exit 1; fi
-            exit "$result"
+            set -e
           }
-          trap cleanup EXIT
-          npx wrangler d1 create "$name" --config "$config" > $dir/database-create.txt
-          dbid=$(node -e 'const fs=require("fs");const x=fs.readFileSync(process.argv[1]+"/database-create.txt","utf8");const m=x.match(/"database_id"\s*:\s*"([0-9a-f-]{36})"/);if(m)process.stdout.write(m[1])' "$dir")
-          test -n "$dbid"
-          node - "$dbid" "$name" "$dir" <<'JS'
+          trap 'status=$?; release_resources; if [ "$cleanup_failed" != 0 ]; then exit 1; fi; exit "$status"' EXIT
+          # A run can meet an edge error page instead of the Worker: a 5xx that is not the
+          # fixture's JSON answer. The driver reports that as exit 75 rather than as a verdict,
+          # because a run that started behind an edge error says nothing about the code, and the
+          # one-shot guard does not span isolates so the mutating request is never replayed in
+          # place. The whole attempt is retried here with a fresh database and Worker. Every other
+          # exit is a verdict and is passed straight through.
+          max_attempts=3
+          attempt=1
+          while :; do
+            echo "Qualification attempt $attempt of $max_attempts"
+            npx wrangler d1 create "$name" --config "$config" > $dir/database-create.txt
+            dbid=$(node -e 'const fs=require("fs");const x=fs.readFileSync(process.argv[1]+"/database-create.txt","utf8");const m=x.match(/"database_id"\s*:\s*"([0-9a-f-]{36})"/);if(m)process.stdout.write(m[1])' "$dir")
+            test -n "$dbid"
+            # The heredoc body and its terminator sit at the block's own indent: a shell
+            # here-document ends only on a line that is exactly the delimiter, so it cannot be
+            # indented along with the loop around it.
+            node - "$dbid" "$name" "$dir" <<'JS'
           const fs=require('fs'),crypto=require('crypto');
           const p=process.argv[4]+'/wrangler.json',x=JSON.parse(fs.readFileSync(p));
           x.name=process.argv[3];
@@ -75,27 +90,40 @@ jobs:
           x.d1_databases[0].database_name=process.argv[3];
           fs.writeFileSync(p,JSON.stringify(x,null,2));
           JS
-          if [ "$SUITE" = seed-sync-upgrade ]; then
-            rm -rf "$dir/pre-migrations"; mkdir "$dir/pre-migrations"
-            for f in migrations/*.sql; do if [[ "$(basename "$f")" < 0052 ]]; then cp "$f" "$dir/pre-migrations/"; fi; done
-          fi
-          npx wrangler d1 migrations apply "$name" --remote --config "$config"
-          # Set before deploy so an interrupted upload is still cleaned up.
-          deployed=1
-          npx wrangler deploy --config "$config"
-          sleep 20
-          prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1]+"/wrangler.json")).vars.FIXTURE_PREFIX)' "$dir")
-          sub=otpanda-test
-          if [ "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d ]; then sub=otpanda-qualification; fi
-          base="https://$name.$sub.workers.dev/$prefix"
-          if [ "$SUITE" = seed-sync-upgrade ]; then
-            node $dir/driver.mjs "$base" seed-legacy
-            cp migrations/*.sql "$dir/pre-migrations/"
+            if [ "$SUITE" = seed-sync-upgrade ]; then
+              rm -rf "$dir/pre-migrations"; mkdir "$dir/pre-migrations"
+              for f in migrations/*.sql; do if [[ "$(basename "$f")" < 0052 ]]; then cp "$f" "$dir/pre-migrations/"; fi; done
+            fi
             npx wrangler d1 migrations apply "$name" --remote --config "$config"
-            node $dir/driver.mjs "$base" verify
-          else
-            node $dir/driver.mjs "$base"
-          fi
+            # Set before deploy so an interrupted upload is still cleaned up.
+            deployed=1
+            npx wrangler deploy --config "$config"
+            sleep 20
+            prefix=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1]+"/wrangler.json")).vars.FIXTURE_PREFIX)' "$dir")
+            sub=otpanda-test
+            if [ "$CLOUDFLARE_ACCOUNT_ID" = 32411d7c6c83dcb3cdf2d0b0d0bc1d5d ]; then sub=otpanda-qualification; fi
+            base="https://$name.$sub.workers.dev/$prefix"
+            status=0
+            if [ "$SUITE" = seed-sync-upgrade ]; then
+              node $dir/driver.mjs "$base" seed-legacy || status=$?
+              if [ "$status" = 0 ]; then
+                cp migrations/*.sql "$dir/pre-migrations/"
+                npx wrangler d1 migrations apply "$name" --remote --config "$config" || status=$?
+              fi
+              if [ "$status" = 0 ]; then node $dir/driver.mjs "$base" verify || status=$?; fi
+            else
+              node $dir/driver.mjs "$base" || status=$?
+            fi
+            release_resources
+            if [ "$cleanup_failed" != 0 ]; then exit 1; fi
+            if [ "$status" = 0 ]; then break; fi
+            if [ "$status" = 75 ] && [ "$attempt" -lt "$max_attempts" ]; then
+              attempt=$((attempt+1))
+              sleep 5
+              continue
+            fi
+            exit "$status"
+          done
       - name: Preserve synthetic results
         if: always()
         uses: actions/upload-artifact@v4

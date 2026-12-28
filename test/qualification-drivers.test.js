@@ -12,6 +12,7 @@ const here = new URL('.', import.meta.url).pathname;
 import { waitForReady } from '../qualification/ready.mjs';
 const sharing = here + '../qualification/sharing/driver.mjs';
 const transfer = here + '../qualification/transfer/driver.mjs';
+const batch = here + '../qualification/driver.mjs';
 
 async function withServer(handler, fn) {
   const server = createServer(handler);
@@ -22,7 +23,10 @@ async function withServer(handler, fn) {
 
 function run(driver, base) {
   const cwd = mkdtempSync(join(tmpdir(), 'sharing-driver-'));
-  mkdirSync(join(cwd, 'qualification', 'sharing'), { recursive: true });
+  // Each driver writes its result beside its own fixture, so every suite directory it may use exists.
+  for (const suite of ['sharing', 'transfer']) {
+    mkdirSync(join(cwd, 'qualification', suite), { recursive: true });
+  }
   return new Promise(resolve => {
     const child = spawn(process.execPath, [driver, base], { cwd });
     let err = '', out = '';
@@ -185,6 +189,80 @@ test('a JSON 500 from the worker is a verdict and is not retried', async () => {
     assert.notEqual(r.code, 75, 'the fixture answering is a verdict, not a transient');
     assert.match(r.err, /Sharing qualification failed, HTTP 500/);
     assert.equal(posted, 1, 'a worker answer is measured, not retried');
+  });
+});
+
+test('the transfer run signals an edge 5xx as retryable and is never replayed in place', async () => {
+  let posted = 0;
+  await withServer((req, res) => {
+    if (req.url.endsWith('/run') && req.method === 'GET') { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    if (req.url.endsWith('/run') && req.method === 'POST') {
+      posted++;
+      res.writeHead(500, {'content-type':'text/html; charset=UTF-8'});
+      return res.end('<html><body><h1>Error 1101</h1><p>Worker threw exception. error code: 1101</p><p>Ray ID: 9f2c</p></body></html>');
+    }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(transfer, base);
+    assert.equal(r.code, 75, 'the step needs a distinct signal to retry against fresh resources');
+    assert.match(r.err, /"transient":"edge-5xx"/);
+    assert.match(r.err, /"edgeCode":1101/);
+    assert.equal(posted, 1, 'the mutating POST is never replayed in place');
+    assert.ok(!r.err.includes('Ray ID'), 'no body content in the evidence');
+    assert.ok(!r.err.includes('qualification-test'), 'no fixture prefix in the evidence');
+  });
+});
+
+test('the transfer run treats a JSON 500 from the worker as a verdict', async () => {
+  let posted = 0;
+  await withServer((req, res) => {
+    if (req.url.endsWith('/run') && req.method === 'GET') { res.writeHead(200, {'content-type':'application/json'}); return res.end(JSON.stringify({ready:true})); }
+    if (req.url.endsWith('/run') && req.method === 'POST') {
+      posted++;
+      res.writeHead(500, {'content-type':'application/json'});
+      return res.end(JSON.stringify({synthetic:true, pass:false, checks:[], fatal:'boom'}));
+    }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(transfer, base);
+    assert.notEqual(r.code, 0);
+    assert.notEqual(r.code, 75, 'the fixture answering is a verdict, not a transient');
+    assert.match(r.err, /Transfer qualification failed, HTTP 500/);
+    assert.equal(posted, 1, 'a worker answer is measured, not retried');
+  });
+});
+
+test('the batch run signals an edge 5xx as retryable instead of measuring it', async () => {
+  let requested = 0;
+  await withServer((req, res) => {
+    if (req.url.includes('/v1/manage/')) {
+      requested++;
+      res.writeHead(500, {'content-type':'text/html; charset=UTF-8'});
+      return res.end('<html><body><h1>Error 1101</h1><p>Worker threw exception. error code: 1101</p><p>Ray ID: 9f2c</p></body></html>');
+    }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(batch, base);
+    assert.equal(r.code, 75, 'an edge error is not a measurement');
+    assert.match(r.err, /"transient":"edge-5xx"/);
+    assert.match(r.err, /"edgeCode":1101/);
+    assert.equal(requested, 1, 'the run stops at the first edge error');
+    assert.ok(!r.err.includes('Ray ID'), 'no body content in the evidence');
+    assert.ok(!r.err.includes('qualification-test'), 'no fixture prefix in the evidence');
+  });
+});
+
+test('the batch run treats a JSON 500 from the worker as a verdict', async () => {
+  await withServer((req, res) => {
+    if (req.url.includes('/v1/manage/')) {
+      res.writeHead(500, {'content-type':'application/json'});
+      return res.end(JSON.stringify({error:'synthetic'}));
+    }
+    res.writeHead(404); res.end();
+  }, async base => {
+    const r = await run(batch, base);
+    assert.notEqual(r.code, 0);
+    assert.notEqual(r.code, 75, 'the fixture answering is a verdict, not a transient');
   });
 });
 
