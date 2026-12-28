@@ -34,6 +34,7 @@ import {createGoogleLinkTicketHttp} from './google-link-http.js';
 // Inactive browser identity composition. Never mounts legacy mutations,
 // OIDC, signup delivery or automatic account creation. Deployment stays gated.
 import {createEntryDomainsHttp} from './entry-domains-http.js';
+import {createAreaVersionsHttp} from './area-versions-http.js';
 import {createEntryManageHttp,ENTRY_MANAGE_PATHS} from './entry-manage-http.js';
 import {createEntrySourcesHttp} from './entry-sources-http.js';
 import {createEntryRulesHttp} from './entry-rules-http.js';
@@ -141,6 +142,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
  const entryDomains=lazyHttp(()=>createEntryDomainsHttp({db,sessions,clock,native:nativeOn,extensionOrigins:extensionHttp?extension.origins??[]:null}));
  const entryRules=lazyHttp(()=>createEntryRulesHttp({db,sessions,metadata:new ServiceMetadata(db),clock,native:nativeOn,capabilities:rulesReady,disconnectPolicy:disconnectPolicyReady,management:managementReady,keyIds:parseDigestKeys(parseDigestSecret(templateSecret)?templateSecret:null,templateKeyring)?.map(k=>k.id)??null}));
  const entrySources=lazyHttp(()=>createEntrySourcesHttp({db,sessions,clock,native:nativeOn}));
+ const areaVersions=lazyHttp(()=>createAreaVersionsHttp({db,sessions,clock,native:nativeOn}));
  const entryManage=lazyHttp(()=>createEntryManageHttp({db,sessions,clock,native:nativeOn}));
  const realtimeExtensionHttp=realtime?.extensionLimiter&&extensionHttp?createRealtimeHttp({db,sessions,limiter:realtime.extensionLimiter,connect:realtime.connect,extension:true,extensionOrigins:extension.origins??[],clock}):undefined;
  const realtimeHttp=realtime?createRealtimeHttp({db,sessions,limiter:realtime.limiter,connect:realtime.connect,native:nativeOn,clock}):undefined;
@@ -213,6 +215,7 @@ export function createIdentityRuntime({db:rawDb,keys,activeKeyId,trustedRequestK
    else if(ruleIntentPaths.has(url.pathname))handler=ruleIntent;
    else if(url.pathname==='/v1/manage/entry/domains')handler=entryDomains;
    else if(url.pathname==='/v1/manage/entry/sources')handler=entrySources;
+   else if(url.pathname==='/v1/manage/versions')handler=areaVersions;
    else if(['/v1/manage/rules/capabilities','/v1/manage/entry/rules','/v1/manage/entry/rule','/v1/manage/entry/rule/delete'].includes(url.pathname))handler=entryRules;
    // Dispatch from the handler's own route list: a route added there and not here is a 404 the handler never
    // sees (api#262: entry/bin and entry/restore shipped and were unreachable).
