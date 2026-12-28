@@ -38,9 +38,13 @@ test('web describes itself: closed enums, name must be null, shown in status, re
  assert.equal((await f.call(h,f.web,{browser:null,os:null,name:null},{origin:'https://evil.example'})).status,403);
  f.db.sqlite.close();});
 test('sessions list marks a session worksOffline only while an active offline key belongs to it',async()=>{
- const f=await fixture(),owner=f.db.sqlite.prepare('SELECT owner_id o FROM device_sessions WHERE device_id=?').get(f.androidId).o,ins=(id,dev)=>f.db.sqlite.prepare("INSERT INTO seed_sync_keys(key_id,owner_id,install_id,public_jwk,public_key_digest,generation,created_at,enrolled_device_id) VALUES(?,?,?,?,?,0,1,?)").run(id,owner,'i'.repeat(22),'{}',id,dev);
+ const f=await fixture(),owner=f.db.sqlite.prepare('SELECT owner_id o FROM device_sessions WHERE device_id=?').get(f.androidId).o,ins=(id,dev)=>f.db.sqlite.prepare("INSERT INTO seed_sync_keys(key_id,owner_id,install_id,public_jwk,public_key_digest,generation,created_at,enrolled_device_id,seeds_ready_at) VALUES(?,?,?,?,?,0,1,?,1)").run(id,owner,'i'.repeat(22),'{}',id,dev);
  const at=async()=>(await f.list(f.androidId)).find(x=>x.id===f.androidId).worksOffline;
  assert.equal(await at(),false);ins('0'.repeat(32),f.androidId);assert.equal(await at(),true);
+ f.db.sqlite.prepare("UPDATE seed_sync_keys SET seeds_ready_at=NULL").run();assert.equal(await at(),false,'a key that was never served the whole set is not offline-ready');
+ f.db.sqlite.prepare("UPDATE seed_sync_keys SET seeds_ready_at=1").run();assert.equal(await at(),true);
+ f.db.sqlite.prepare("UPDATE seed_sync_keys SET generation=1").run();assert.equal(await at(),false,'a key from another generation is not this account\'s capability');
+ f.db.sqlite.prepare("UPDATE seed_sync_keys SET generation=0").run();assert.equal(await at(),true);
  assert.equal((await f.list(f.androidId)).find(x=>x.id===f.webId).worksOffline,false,'another session of the same owner is not marked');
  f.db.sqlite.prepare("UPDATE seed_sync_keys SET revoked_at=5,revoked_reason='remote'").run();assert.equal(await at(),false);
  f.db.sqlite.close();});

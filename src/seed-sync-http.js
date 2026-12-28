@@ -5,7 +5,7 @@ import {json,takeRateLimit,hashText} from './sessions.js';
 import {createDeviceSessionAuth} from './device-session-auth.js';
 import {seedSyncEnrollAction,seedSyncEnrollBinding} from './seed-sync.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',NS={'Cache-Control':'no-store'},BASE='/v1/manage/seed-sync/';
-const KEYS={'stepup-begin':['installId','keyId','publicJwk'],'enroll-begin':['installId','keyId','publicJwk','response','token'],'enroll-finish':['signature','token'],'enroll-grant-begin':['grant','installId','keyId','publicJwk','secret'],'link-grant':['grant','keyId','secret'],'snapshot-begin':['epoch','keyId'],'snapshot-finish':['signature','token'],'batch-begin':['entries','ephemeralKey','epoch','keyId'],'batch-finish':['signature','token'],'status-begin':['keyId'],'status-finish':['signature','token'],'revoke-begin':['keyId'],'revoke-finish':['signature','token'],'report-disabled':['generation','installId','keyId','signature'],list:[],context:[]};
+const KEYS={'stepup-begin':['installId','keyId','publicJwk'],'enroll-begin':['installId','keyId','publicJwk','response','token'],'enroll-finish':['signature','token'],'enroll-grant-begin':['grant','installId','keyId','publicJwk','secret'],'link-grant':['grant','keyId','secret'],'snapshot-begin':['epoch','keyId'],'snapshot-finish':['signature','token'],'batch-begin':['entries','ephemeralKey','epoch','keyId'],'batch-finish':['signature','token'],'status-begin':['keyId'],'status-finish':['signature','token'],'revoke-begin':['keyId'],'revoke-finish':['signature','token'],'ready-begin':['keyId'],'ready-finish':['signature','token'],'report-disabled':['generation','installId','keyId','signature'],list:[],context:[]};
 const MAX_BYTES={'enroll-begin':16384};
 export function createSeedSyncHttp({db,sessions,service,passkeys,clock=Date.now}={}){
  const auth=createDeviceSessionAuth({sessions,native:true});
@@ -52,6 +52,8 @@ export function createSeedSyncHttp({db,sessions,service,passkeys,clock=Date.now}
    else if(op==='batch-begin')result=await service.batchBegin({user,keyId:b.keyId,epoch:b.epoch,ephemeralKey:b.ephemeralKey,entries:b.entries});
    else if(op==='revoke-begin')result=await service.revokeBegin({user,keyId:b.keyId});
    else if(op==='revoke-finish')result=await service.revokeFinish({user,token:b.token,signature:b.signature});
+   else if(op==='ready-begin')result=await service.readyBegin({user,keyId:b.keyId});
+   else if(op==='ready-finish')result=await service.readyFinish({user,token:b.token,signature:b.signature});
    else if(op==='report-disabled')result=await service.reportDisabled({user,...b});
    else if(op==='list')result=await service.listKeys({user});
    else result=await service.batchFinish({user,token:b.token,signature:b.signature});
