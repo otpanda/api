@@ -6,7 +6,10 @@ import {createDeviceSessionAuth} from './device-session-auth.js';
 import {seedSyncEnrollAction,seedSyncEnrollBinding} from './seed-sync.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',NS={'Cache-Control':'no-store'},BASE='/v1/manage/seed-sync/';
 const KEYS={'stepup-begin':['installId','keyId','publicJwk'],'enroll-begin':['installId','keyId','publicJwk','response','token'],'enroll-finish':['signature','token'],'enroll-grant-begin':['grant','installId','keyId','publicJwk','secret'],'link-grant':['grant','keyId','secret'],'snapshot-begin':['epoch','keyId'],'snapshot-finish':['signature','token'],'batch-begin':['entries','ephemeralKey','epoch','keyId'],'batch-finish':['signature','token'],'status-begin':['keyId'],'status-finish':['signature','token'],'revoke-begin':['keyId'],'revoke-finish':['signature','token'],'ready-begin':['keyId'],'ready-finish':['signature','token'],'report-disabled':['generation','installId','keyId','signature'],list:[],context:[]};
-const MAX_BYTES={'enroll-begin':16384};
+// Per-op request body caps. A batch names every entry it carries, so its body grows with the batch:
+// 100 entries of id and version do not fit in the 4 KiB default, and a body cap that refuses them is a
+// size limit on the vault however the pull cap is written.
+const MAX_BYTES={'enroll-begin':16384,'batch-begin':16384};
 export function createSeedSyncHttp({db,sessions,service,passkeys,clock=Date.now}={}){
  const auth=createDeviceSessionAuth({sessions,native:true});
  return{async fetch(request,{clientAddress}={}){
@@ -17,10 +20,12 @@ export function createSeedSyncHttp({db,sessions,service,passkeys,clock=Date.now}
   if(url.search||request.headers.get('content-type')!=='application/json')return json({error:'invalid_request'},400,NS);
   try{
    if(typeof clientAddress!=='string'||!clientAddress||clientAddress.length>128)return json({error:'unavailable'},503,NS);
-   const lim=await takeRateLimit(db,'seed-sync-address:'+clientAddress,{now:clock(),limit:30});if(!lim.allowed)return json({error:'rate_limited'},429,{...NS,'Retry-After':String(lim.retryAfter)});
+   // Pacing, not a size limit: every snapshot page and every pull batch is a request, so a large
+   // vault costs many of them. Abuse control stays, but it must not cap how much an account can hold.
+   const lim=await takeRateLimit(db,'seed-sync-address:'+clientAddress,{now:clock(),limit:300});if(!lim.allowed)return json({error:'rate_limited'},429,{...NS,'Retry-After':String(lim.retryAfter)});
    // status-* are the only session-less operations: authority is possession of the enrolled key (a signed-out device has no session).
    const open=op.startsWith('status-'),user=open?undefined:await auth.authenticate(request);if(!open&&!user)return json({error:'unauthorized'},401,NS);
-   if(user){const ol=await takeRateLimit(db,'seed-sync-owner:'+user.ownerId,{now:clock(),limit:60});if(!ol.allowed)return json({error:'rate_limited'},429,{...NS,'Retry-After':String(ol.retryAfter)});}
+   if(user){const ol=await takeRateLimit(db,'seed-sync-owner:'+user.ownerId,{now:clock(),limit:600});if(!ol.allowed)return json({error:'rate_limited'},429,{...NS,'Retry-After':String(ol.retryAfter)});}
    const max=MAX_BYTES[op]??4096,reader=request.body?.getReader();if(!reader)return json({error:'invalid_request'},400,NS);
    let size=0;const parts=[];for(;;){const{value,done}=await reader.read();if(done)break;size+=value.length;if(size>max){await reader.cancel();return json({error:'invalid_request'},400,NS);}parts.push(value);}
    const bytes=new Uint8Array(size);let o=0;for(const p of parts){bytes.set(p,o);o+=p.length;}

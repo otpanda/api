@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {database} from './sqlite-helper.js';
 import {SeedCipher} from '../src/seed-cipher.js';
 import {TotpSeedStore} from '../src/totp-seeds.js';
-import {SeedSync,MAX_PULL,seedSyncEnrollAction,entriesDigest} from '../src/seed-sync.js';
+import {SeedSync,MAX_PULL,SNAPSHOT_CAP,KEY_PULLS_PER_MINUTE,seedSyncEnrollAction,entriesDigest} from '../src/seed-sync.js';
 import {seedSyncProofMessage,verifySeedSyncProof,seedSyncDisableNoticeMessage,PURPOSE_FIELDS} from '../src/seed-sync-proof.js';
 import {sealBatch,openSealed,sealAad,importClientEphemeral,sha256Hex} from '../src/seed-sync-seal.js';
 import {createSeedSyncHttp} from '../src/seed-sync-http.js';
@@ -281,8 +281,11 @@ test('a session revoked while the batch is being read gets nothing, and no purge
  }finally{f.close();}});
 test('per-key pull limit bounds an enrolled key even when per-owner limits are not reached',async()=>{
  const f=await fixture();try{
-  const {keyId}=await f.enroll();let ok=0;for(let i=0;i<20;i++){f.sq.exec('DELETE FROM seed_sync_challenges');if(await f.svc.snapshotBegin({user:f.user,keyId,epoch:i}))ok++;}
-  assert.equal(ok,12);
+  // The limit has to clear one whole vault read: every page is a begin, and a read that keeps
+  // restarting on a moved snapshot takes several passes. Well above that, and still bounded.
+  const {keyId}=await f.enroll();let ok=0;for(let i=0;i<KEY_PULLS_PER_MINUTE+8;i++){f.sq.exec('DELETE FROM seed_sync_challenges');if(await f.svc.snapshotBegin({user:f.user,keyId,epoch:i}))ok++;}
+  assert.equal(ok,KEY_PULLS_PER_MINUTE);
+  assert.ok(KEY_PULLS_PER_MINUTE>=100,'a large vault needs many pages and many batches inside one minute');
  }finally{f.close();}});
 test('http revoke-begin/finish and list routes: exact keys, android session, no Origin',async()=>{
  const f=await fixture();try{
@@ -763,16 +766,17 @@ test('a resumed page whose remaining rows were deleted is refused, not answered 
 test('a vault above the snapshot cap is paged, not truncated',async()=>{
  const f=await fixture();try{
   const {keyId}=await f.enroll();
-  const ids=Array.from({length:1001},(_,i)=>'k'+String(i).padStart(4,'0'));
+  const ids=Array.from({length:SNAPSHOT_CAP+1},(_,i)=>'k'+String(i).padStart(4,'0'));
   for(const id of ids)await f.addEntry(id);
   // The first page asks with a null cursor: that is what tells the api this client pages.
   const first=await f.snapshotPage(keyId,null,1);
   assert.equal(first.complete,false,'there is more than one page');
-  assert.equal(first.entries.length,1000);
-  assert.equal(first.nextAfter,`${ids[999]}.${first.revision}`);
+  assert.equal(first.entries.length,SNAPSHOT_CAP);
+  assert.equal(first.nextAfter,`${ids[SNAPSHOT_CAP-1]}.${first.revision}`);
   const second=await f.snapshotPage(keyId,first.nextAfter,1);
   assert.equal(second.complete,true);
-  assert.deepEqual(second.entries.map(e=>e.entryId),[ids[1000]]);
-  // Every entry is listed exactly once across the pages.
-  assert.equal(new Set([...first.entries,...second.entries].map(e=>e.entryId)).size,1001);
+  assert.deepEqual(second.entries.map(e=>e.entryId),[ids[SNAPSHOT_CAP]]);
+  // Every entry is listed exactly once across the pages. Neither number bounds the account: pages keep
+  // coming, and a pull of a vault this size is several batches of MAX_PULL entries, not one refusal.
+  assert.equal(new Set([...first.entries,...second.entries].map(e=>e.entryId)).size,SNAPSHOT_CAP+1);
  }finally{f.close();}});
