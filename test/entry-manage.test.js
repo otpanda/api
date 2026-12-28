@@ -91,6 +91,39 @@ test('public entry: rename/account are owner-only, strict, revoke-aware, and bum
   assert.equal((await call(a,RENAME,{entryId:'ea',label:'Late'})).status,401);assert.equal(row('ea').label,'Again');
  }finally{db.sqlite.close();}
 });
+// app#721: the app's offline queue reads a 404 on delete/restore as "the server
+// has no such entry, the intent is done" and drops the record. A token that
+// outlived its own device session used to get exactly that 404, so a queued
+// delete was dropped while the entry was still live on the server. The answer
+// is distinct now, and it still says nothing about whether the entry exists.
+test('an inactive session is answered distinctly on delete and restore, never as a missing entry',async()=>{
+ const {createEntryManageHttp}=await import('../src/entry-manage-http.js'),db=database();
+ try{
+  const a=await account(db,'em-721@example.test'),b=await account(db,'em-721b@example.test');
+  db.sqlite.prepare("INSERT INTO entries(entry_id,owner_id,service_id,label,created_at) VALUES ('e721',?,'service','Keep',1)").run(a.ownerId);
+  const real=new DeviceSessionService(db);
+  const post=(sessions,token,path='delete')=>createEntryManageHttp({db,sessions}).fetch(new Request(API+'/v1/manage/entry/'+path,{method:'POST',headers:{Origin:APP,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({entryId:'e721'})}));
+
+  // The token outlived its session: a security generation bump is exactly that.
+  const dead={authenticate:async t=>{const v=await real.authenticate(t);return v&&{...v,generation:v.generation+1};}};
+  const d1=await post(dead,a.access);
+  assert.equal(d1.status,401);
+  assert.equal((await d1.json()).error,'session_inactive');
+  assert.equal((await post(dead,a.access,'restore')).status,401,'the restore path answers the same way');
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM entries WHERE entry_id='e721'").get().n,1,'the entry was not deleted');
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM entry_bin WHERE entry_id='e721'").get().n,0);
+
+  // A stranger still gets the plain 404 and learns nothing about the entry.
+  const stranger=await post({authenticate:t=>real.authenticate(t)},b.access);
+  assert.equal(stranger.status,404);
+  assert.equal((await stranger.json()).error,'not_found');
+  // And the owner's own live session still deletes normally.
+  const ok=await post({authenticate:t=>real.authenticate(t)},a.access);
+  assert.equal(ok.status,200);
+  assert.equal((await ok.json()).ok,true);
+ }finally{db.sqlite.close();}
+});
+
 test('entry write is itself conditioned on the live session (revocation between auth and write)',async()=>{
  const {createEntryManageHttp}=await import('../src/entry-manage-http.js'),db=database();
  try{
