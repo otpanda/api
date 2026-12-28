@@ -232,9 +232,13 @@ export class SeedSync {
      }catch{secret?.fill(0);results.push({entryId:e.entryId,status:'unsupported'});continue;}
      items.push({entryId:e.entryId,envelope:r.envelope,meta:{algorithm:r.algorithm,digits:r.digits,period:r.period},aad:{ownerId:row.owner_id,deviceId:row.device_id,epoch:row.epoch,entryId:e.entryId,seedVersion:e.seedVersion,algorithm:r.algorithm,digits:r.digits,period:r.period},secret});
     }
-    // Revalidate the whole set in one read: every version and envelope must
-    // still be the one that was decrypted. A rotation during the pull releases
-    // nothing at all.
+    // Revalidate every version and envelope against what was just decrypted,
+    // before anything is sealed. A one-entry pull is one read, so a rotation
+    // during it releases nothing. A whole vault spans several id-filtered reads,
+    // so this is not atomic: a rotation landing between chunks can still release
+    // an earlier chunk at the version that chunk was read at. That self-heals -
+    // the sealed row carries that version, the next snapshot lists the newer one,
+    // and the client pulls it again.
     if(items.length){
      const current=await this.#seedsFor(row.owner_id,items.map(i=>i.entryId),'entry_id,seed_version,envelope');
      const now=new Map(current.map(r=>[r.entry_id,r]));
