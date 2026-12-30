@@ -42,10 +42,9 @@ export function createIdentityEdgeHost({initialize,resolveTrustedIngress,edgeAdd
    if(request.method==='OPTIONS')return efail(403,'forbidden');
    if(!allowed.includes(request.method))return efail(405,'method_not_allowed');
    try{
-    if(typeof initialize!=='function'||typeof resolveTrustedIngress!=='function'||typeof X.edgeAddress?.limit!=='function'||typeof X.edgeGlobal?.limit!=='function')return efail(503);
+    if(typeof initialize!=='function'||typeof resolveTrustedIngress!=='function'||typeof X.edgeAddress?.limit!=='function')return efail(503);
     const address=canonicalClientAddress(await resolveTrustedIngress(request));if(!address)return efail(503);
     if((await X.edgeAddress.limit({key:await hashText('realtime-ext:'+address)}))?.success!==true)return efail(429,'busy');
-    if((await X.edgeGlobal.limit({key:'otpanda-realtime-ext-v1'}))?.success!==true)return efail(429,'busy');
     identity??=Promise.resolve().then(initialize);
     return await(await identity).fetch(request,{waitUntil:typeof ctx?.waitUntil==='function'?q=>ctx.waitUntil(q):undefined});
    }catch{return efail(503);}
@@ -64,10 +63,9 @@ export function createIdentityEdgeHost({initialize,resolveTrustedIngress,edgeAdd
   if(!allowed.includes(request.method))return fail(405,'method_not_allowed');
   try{
    const L=realtime;
-   if(typeof initialize!=='function'||typeof resolveTrustedIngress!=='function'||typeof L.edgeAddress?.limit!=='function'||typeof L.edgeGlobal?.limit!=='function')return fail(503);
+   if(typeof initialize!=='function'||typeof resolveTrustedIngress!=='function'||typeof L.edgeAddress?.limit!=='function')return fail(503);
    const address=canonicalClientAddress(await resolveTrustedIngress(request));if(!address)return fail(503);
    if((await L.edgeAddress.limit({key:await hashText('realtime:'+address)}))?.success!==true)return fail(429,'busy');
-   if((await L.edgeGlobal.limit({key:'otpanda-realtime-v1'}))?.success!==true)return fail(429,'busy');
    identity??=Promise.resolve().then(initialize);
    return await(await identity).fetch(request,{waitUntil:typeof ctx?.waitUntil==='function'?q=>ctx.waitUntil(q):undefined});
   }catch{return fail(503);}
