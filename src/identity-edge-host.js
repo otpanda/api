@@ -78,8 +78,8 @@ export function createIdentityEdgeHost({initialize,resolveTrustedIngress,edgeAdd
    const fail=(status,error)=>json({error},status,{...securityHeaders,...([429,503].includes(status)?{'Retry-After':'60'}:{})});
    if(request.headers.get('origin')!==null)return fail(403,'forbidden');
    if(request.method!=='GET')return fail(405,'method_not_allowed');
-   try{const address=canonicalClientAddress(await resolveTrustedIngress(request));if(!address||typeof edgeAddress?.limit!=='function'||typeof edgeReadGlobal?.limit!=='function'||typeof initialize!=='function')return fail(503,'unavailable');
-    if((await edgeAddress.limit({key:await hashText('identity:'+address)}))?.success!==true||(await edgeReadGlobal.limit({key:'otpanda-browser-reads-v1'}))?.success!==true)return fail(429,'busy');
+   try{const address=canonicalClientAddress(await resolveTrustedIngress(request));if(!address||typeof edgeAddress?.limit!=='function'||typeof initialize!=='function')return fail(503,'unavailable');
+    if((await edgeAddress.limit({key:await hashText('identity:'+address)}))?.success!==true)return fail(429,'busy');
     identity??=Promise.resolve().then(initialize);return await(await identity).fetch(request,ctx);
    }catch{return fail(503,'unavailable');}
   }
@@ -116,11 +116,13 @@ export function createIdentityEdgeHost({initialize,resolveTrustedIngress,edgeAdd
   try{
    // Mutation ceremonies share the tighter auth budget, not the read budget.
    const readBudget=!sharingManagementPaths.includes(p)&&(p==='/app-return'||p==='/.well-known/assetlinks.json'||p.startsWith('/v1/')&&!p.startsWith('/v1/manage/first-passkey/')&&!p.startsWith('/v1/manage/passkey/add/')&&!p.startsWith('/v1/manage/seed-sync/')&&!p.startsWith('/v1/manage/local-lock/')&&(!p.startsWith('/v1/manage/totp')||['/v1/manage/totp-code','/v1/manage/totp-codes'].includes(p))&&(!p.startsWith('/v1/manage/security/')||p.endsWith('/status'))&&(!p.startsWith('/v1/manage/recovery/')||p.endsWith('/status'))&&(!p.startsWith('/v1/manage/assignment/')||p.endsWith('/status')));
-   const global=readBudget?edgeReadGlobal:edgeAuthGlobal;
-   if(typeof initialize!=='function'||typeof resolveTrustedIngress!=='function'||typeof edgeAddress?.limit!=='function'||typeof global?.limit!=='function')return fail(503);
+   // No shared bucket: one sign-in's burst used to exhaust a cap shared by every
+   // user of the service, and the refusal landed on the calls that build a
+   // device's offline copy. Abuse is metered per client address, which is what
+   // this limiter is for; capacity is the platform's job.
+   if(typeof initialize!=='function'||typeof resolveTrustedIngress!=='function'||typeof edgeAddress?.limit!=='function')return fail(503);
    const address=canonicalClientAddress(await resolveTrustedIngress(request));if(!address)return fail(503);
    if((await edgeAddress.limit({key:await hashText('identity:'+address)}))?.success!==true)return fail(429,'busy');
-   if((await global.limit({key:readBudget?'otpanda-browser-reads-v1':'otpanda-browser-auth-v1'}))?.success!==true)return fail(429,'busy');
    // A failed initialization is cached, not retried on an attacker-controlled
    // schedule. Each failure is converted to a generic response here.
    identity??=Promise.resolve().then(initialize);
