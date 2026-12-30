@@ -37,15 +37,15 @@ const pre=(worker,env,path,method='POST',headers='authorization')=>worker.fetch(
 const P1='/auth/extension/realtime/ticket',P2='/auth/extension/realtime';
 const hdr=(o,extra={})=>({...(o?{Origin:o}:{}),...extra});
 const run=(worker,env,path,method,headers)=>worker.fetch(req(path,{method,headers}),env,{waitUntil(){}});
-test('extension realtime paths do not exist unless extension auth AND all three own limiter bindings exist; web/android realtime is unaffected; nothing is charged',async()=>{
- for(const [drop,env2] of [[['EXTENSION_REDIRECTS'],{}],[['REALTIME_EXTENSION_ADDRESS_LIMIT'],{}],[['REALTIME_EXTENSION_GLOBAL_LIMIT'],{}],[['REALTIME_EXTENSION_TICKET_LIMIT'],{}],[['REALTIME_HUB'],{}]]){
+test('extension realtime paths do not exist unless extension auth AND all its own limiter bindings exist; web/android realtime is unaffected; nothing is charged',async()=>{
+ for(const [drop,env2] of [[['EXTENSION_REDIRECTS'],{}],[['REALTIME_EXTENSION_ADDRESS_LIMIT'],{}],[['REALTIME_EXTENSION_TICKET_LIMIT'],{}],[['REALTIME_HUB'],{}]]){
   const w=world({drop});Object.assign(w.env,env2);const worker=createAuthOnlyWorker();w.calls.length=0;const q0=w.meter.count();
   for(const [p,m] of [[P1,'POST'],[P2,'GET'],[P1,'OPTIONS']])assert.equal((await run(worker,w.env,p,m,hdr(m==='OPTIONS'?APP:null))).status,404,p+m+drop+JSON.stringify(env2));
   assert.equal(w.calls.length+w.meter.count()-q0+w.stub.n,0,'nothing charged');
   if(!drop.includes('REALTIME_HUB')){assert.equal((await pre(worker,w.env,'/auth/realtime/ticket')).status,204,'web realtime preflight still works');}
   w.raw.sqlite.close();}
 });
-test('extension realtime through the public entry: no CORS or preflight, exact origin pin, own limiters only (2 edge + 1 ticket), hub gets the upgrade, one use, kinds never cross',async()=>{
+test('extension realtime through the public entry: no CORS or preflight, exact origin pin, own limiters only (1 edge + 1 ticket, no shared global), hub gets the upgrade, one use, kinds never cross',async()=>{
  const w=world(),worker=createAuthOnlyWorker(),{access,extAccess}=await account(w.raw),ctx={waitUntil(){}};w.calls.length=0;const q0=w.meter.count();
  for(const o of [APP,'https://evil.test','chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba','moz-extension://abcd-1234']){
   for(const [p,m] of [[P1,'POST'],[P2,'GET'],[P1,'OPTIONS']]){const r=await run(worker,w.env,p,m,hdr(o,{Authorization:'Bearer '+extAccess}));assert.equal(r.status,403,o+p+m);assert.deepEqual([...r.headers.keys()].filter(k=>k.startsWith('access-control')),[],'no CORS');}}
@@ -53,7 +53,7 @@ test('extension realtime through the public entry: no CORS or preflight, exact o
  assert.equal(w.calls.length+w.meter.count()-q0+w.stub.n,0,'refusals are pure: no limiter, D1 or hub');
  const m=await run(worker,w.env,P1,'POST',hdr(EXTO,{Authorization:'Bearer '+extAccess}));assert.equal(m.status,200);const t=await m.json();
  assert.deepEqual([...m.headers.keys()].filter(k=>k.startsWith('access-control')),[]);
- assert.deepEqual(w.calls.sort(),['REALTIME_EXTENSION_ADDRESS_LIMIT','REALTIME_EXTENSION_GLOBAL_LIMIT','REALTIME_EXTENSION_TICKET_LIMIT'],'only the three extension limiters');
+ assert.deepEqual(w.calls.sort(),['REALTIME_EXTENSION_ADDRESS_LIMIT','REALTIME_EXTENSION_TICKET_LIMIT'],'only its own limiters, never a shared global');
  assert.equal((await run(worker,w.env,P1,'POST',hdr(null,{Authorization:'Bearer '+access}))).status,401,'web handle on extension path');
  const webMint=await worker.fetch(req('/auth/realtime/ticket',{method:'POST',headers:{Origin:APP,Authorization:'Bearer '+access}}),w.env,ctx);assert.equal(webMint.status,200);const wt=await webMint.json();
  assert.equal((await worker.fetch(req('/auth/realtime/ticket',{method:'POST',headers:{Origin:APP,Authorization:'Bearer '+extAccess}}),w.env,ctx)).status,401,'extension handle on web path');
@@ -65,6 +65,6 @@ test('extension realtime through the public entry: no CORS or preflight, exact o
  assert.equal((await run(worker,w.env,P2,'GET',hdr(EXTO,sp(t.ticket)))).status,401,'single use');
  w.raw.sqlite.close();});
 test('extension realtime edge limiter exhaustion returns 429 before any D1 or hub work',async()=>{
- const w=world();w.env.REALTIME_EXTENSION_GLOBAL_LIMIT=limiter('REALTIME_EXTENSION_GLOBAL_LIMIT',w.calls,false);const worker=createAuthOnlyWorker(),{extAccess}=await account(w.raw);w.calls.length=0;const q0=w.meter.count();
+ const w=world();w.env.REALTIME_EXTENSION_ADDRESS_LIMIT=limiter('REALTIME_EXTENSION_ADDRESS_LIMIT',w.calls,false);const worker=createAuthOnlyWorker(),{extAccess}=await account(w.raw);w.calls.length=0;const q0=w.meter.count();
  const r=await run(worker,w.env,P1,'POST',hdr(null,{Authorization:'Bearer '+extAccess}));assert.equal(r.status,429);assert.equal(w.meter.count()-q0,0);assert.equal(w.raw.sqlite.prepare('SELECT count(*) n FROM realtime_tickets').get().n,0);
  assert.ok(!w.calls.some(c=>c.startsWith('IDENTITY')||c==='REALTIME_TICKET_LIMIT'||c==='REALTIME_ADDRESS_LIMIT'));w.raw.sqlite.close();});
