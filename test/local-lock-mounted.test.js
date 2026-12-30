@@ -35,7 +35,7 @@ test('mounted: native android bearer completes begin and finish through the real
    const response=w.a.assertion({expected:c.options.challenge,userHandle:w.account.ownerId});
    const f=await w.call('finish',{intent,lockGeneration:G,token:c.token,response});assert.equal(f.status,200,intent);
    const out=await f.json();assert.deepEqual(Object.keys(out).sort(),['deviceId','generation','intent','lockGeneration']);assert.equal(out.intent,intent);
-   assert.equal(w.counts.auth,2);assert.equal(w.counts.read,0,'mutation ceremonies never use the read budget');
+   assert.equal(w.counts.auth,0,'no shared auth bucket is consulted');assert.equal(w.counts.read,0,'mutation ceremonies never use the read budget');
   }finally{w.db.sqlite.close();}
  }
 });

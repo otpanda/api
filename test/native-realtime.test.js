@@ -44,13 +44,13 @@ test('revoked or replaced android device, expired access: no ticket, and an issu
  f.db.sqlite.prepare("UPDATE device_sessions SET revoked_at=? WHERE client_kind='android'").run(NOW);
  assert.equal((await f.up(t)).status,401);assert.equal((await f.mint(f.and.access)).status,401);
  assert.equal((await f.mint(f.web.access,APP)).status,200,'web device unaffected');});
-test('edge host: native realtime needs nativeApi=true, no Origin, never OPTIONS; dedicated budgets only; foreign Origin refused first',async()=>{
+test('edge host: native realtime needs nativeApi=true, no Origin, never OPTIONS; per-address budget only, never a shared one; foreign Origin refused first',async()=>{
  const counter=()=>{const c={n:0,limit:async()=>{c.n++;return{success:true};}};return c;};
  for(const nativeApi of [true,false,undefined]){
   const ea=counter(),eg=counter();let init=0,hits=0;
   const host=createIdentityEdgeHost({nativeApi,resolveTrustedIngress:()=>'192.0.2.1',edgeAddress:counter(),edgeAuthGlobal:counter(),edgeReadGlobal:counter(),realtime:{edgeAddress:ea,edgeGlobal:eg},initialize:async()=>{init++;return{fetch:async()=>{hits++;return new Response('ok');}};}});
   const nat=await host.fetch(new Request(API+'/auth/realtime/ticket',{method:'POST'}));
-  if(nativeApi===true){assert.equal(nat.status,200);assert.equal(ea.n,1);assert.equal(eg.n,1);assert.equal(hits,1);}
+  if(nativeApi===true){assert.equal(nat.status,200);assert.equal(ea.n,1);assert.equal(eg.n,0,'no shared realtime budget');assert.equal(hits,1);}
   else{assert.equal(nat.status,403);assert.equal(ea.n+eg.n+init+hits,0,'refused before any limiter, resolver or D1');}
   const before=ea.n+init;
   for(const [m,o] of [['POST','https://evil.test'],['POST','null'],['OPTIONS',undefined]]){const r=await host.fetch(new Request(API+'/auth/realtime/ticket',{method:m,headers:{...(o?{Origin:o}:{}),'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'authorization'}}));assert.equal(r.status,403,m+String(o));}

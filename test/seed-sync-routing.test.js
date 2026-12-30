@@ -10,11 +10,11 @@ test('adapter: transfer and seed-sync paths always route (no readiness switches)
   let touched=0;const a=createBrowserWorkerAdapter({resolveTrustedIngress:()=>{touched++;return '192.0.2.1';}});
   for(const p of [...BATCH,...EXPORT,...SYNC]){const r=await a.fetch(post(p),{...env},{});
    assert.notEqual(r.status,404,p+' must route: '+JSON.stringify(env));}}});
-test('edge host: seed-sync is native only, never any Origin, auth budget and never the read budget; transfer paths use the auth budget',async()=>{
+test('edge host: seed-sync is native only, never any Origin, and never spends a shared auth or read budget',async()=>{
  for(const p of [...SYNC,...BATCH,...EXPORT]){let auth=0,read=0,init=0;const mk=n=>createIdentityEdgeHost({nativeApi:n,resolveTrustedIngress:()=>'192.0.2.1',edgeAddress:yes,edgeAuthGlobal:{limit:async()=>{auth++;return{success:true};}},edgeReadGlobal:{limit:async()=>{read++;return{success:true};}},initialize:async()=>{init++;return{fetch:async()=>new Response('{}',{status:200})};}});
   const sync=SYNC.includes(p);
   if(sync){assert.equal((await mk(false).fetch(post(p))).status,404,p);assert.equal((await mk(true).fetch(post(p,{Origin:APP}))).status,403,p);assert.equal((await mk(true).fetch(new Request(API+p,{method:'OPTIONS',headers:{Origin:APP,'Access-Control-Request-Method':'POST'}}))).status,403,p);assert.equal(init,0);}
-  assert.equal((await mk(true).fetch(post(p,{Authorization:'Bearer x'}))).status,200,p);assert.equal(auth,1,p);assert.equal(read,0,p);}
+  assert.equal((await mk(true).fetch(post(p,{Authorization:'Bearer x'}))).status,200,p);assert.equal(auth,0,p);assert.equal(read,0,p);}
 });
 test('runtime: seed-sync and transfer handlers are always mounted (no readiness switches)',async()=>{
  const db=database();const base={db,keys:{},activeKeyId:'k',trustedRequestKey:()=>'a',native:{assetFingerprints:[],googleAudiences:[]}};

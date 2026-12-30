@@ -114,12 +114,12 @@ test('default-deny guard: the extension kind and totp-code stay inside the audit
  assert.match(rd('identity-edge-host.js'),/\['\/v1\/manage\/entries','\/v1\/manage\/active-codes','\/v1\/manage\/entry\/domains','\/v1\/manage\/totp-code'\]\.includes\(p\)/);
  for(const p of ['/v1/manage/totp','/v1/manage/totp/begin','/v1/manage/session','/v1/manage/unassigned'])assert.equal(rd('identity-edge-host.js').includes("'"+p+"'].includes(p)&&origin!==APP"),false);
 });
-test('edge host: the extension reaches totp-code only with extensionApi, GET, no APP origin, on the read budget; nothing else under /v1/manage/totp',async()=>{
+test('edge host: the extension reaches totp-code only with extensionApi, GET, no APP origin, on its own address budget; nothing else under /v1/manage/totp',async()=>{
  const {createIdentityEdgeHost}=await import('../src/identity-edge-host.js');
  const run=async(extensionApi,path,{method='GET',origin}={})=>{const seen=[];let init=0;const yes={limit:async({key})=>{seen.push(key);return{success:true};}};
   const host=createIdentityEdgeHost({resolveTrustedIngress:()=> '203.0.113.9',edgeAddress:yes,edgeAuthGlobal:yes,edgeReadGlobal:yes,extensionApi,extensionOrigins:[EXTO],initialize:async()=>{init++;return{fetch:async()=>new Response('{}')};}});
   const r=await host.fetch(new Request(API+path,{method,headers:origin?{origin}:{}}));return{status:r.status,seen,init};};
- const ok=await run(true,'/v1/manage/totp-code?entry=x');assert.equal(ok.status,200);assert.equal(ok.init,1);assert.ok(ok.seen.length>=2);
+ const ok=await run(true,'/v1/manage/totp-code?entry=x');assert.equal(ok.status,200);assert.equal(ok.init,1);assert.equal(ok.seen.length,1,'address budget only, no shared bucket');
  for(const o of [EXTO])assert.equal((await run(true,'/v1/manage/totp-code?entry=x',{origin:o})).init,1,o);
  assert.equal((await run(true,'/v1/manage/totp-code?entry=x',{origin:'https://evil.example'})).init,0,'foreign origin never reaches D1');
  assert.equal((await run(true,'/v1/manage/totp-code?entry=x',{method:'POST'})).init,0);

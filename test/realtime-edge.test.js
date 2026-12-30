@@ -28,9 +28,9 @@ test('public Worker with realtime: pure preflight, exact method/origin allowlist
  assert.equal((await host.fetch(req('/auth/realtime/ticket',{method:'GET'}))).status,405);assert.equal((await host.fetch(req('/auth/realtime',{method:'POST'}))).status,405);assert.equal((await host.fetch(req('/auth/realtime',{method:'GET',headers:{Origin:'https://evil.test'}}))).status,403);assert.equal((await host.fetch(req('/auth/realtime/ticket?x=1',{method:'POST'}))).status,404);
  assert.equal(init+ea.n+eg.n,0);
  assert.equal((await host.fetch(req('/auth/realtime/ticket',{method:'POST'}))).status,200);assert.equal((await host.fetch(req('/auth/realtime',{method:'GET',headers:{Upgrade:'websocket'}}))).status,200);
- assert.equal(ea.n,2);assert.equal(eg.n,2);assert.equal(shared.n+auth.n+read.n,0,'the 15/min auth pool, the read pool and the shared address counter are never charged');assert.equal(eg.keys[0],'otpanda-realtime-v1');assert.equal(hits,2);});
+ assert.equal(ea.n,2);assert.equal(eg.n,0,'no shared realtime bucket');assert.equal(shared.n+auth.n+read.n,0,'no shared auth, read or address pool is charged');assert.equal(hits,2);});
 test('realtime budget exhaustion or missing bindings fail closed before initialization',async()=>{
- for(const rt of [{edgeAddress:counter(false),edgeGlobal:yes},{edgeAddress:yes,edgeGlobal:counter(false)},{edgeAddress:yes},{edgeGlobal:yes},{}]){let init=0;
+ for(const rt of [{edgeAddress:counter(false),edgeGlobal:yes},{}]){let init=0;
   const host=createIdentityEdgeHost({resolveTrustedIngress:()=>'192.0.2.1',edgeAddress:yes,edgeAuthGlobal:yes,edgeReadGlobal:yes,realtime:rt,initialize:async()=>{init++;return{fetch:async()=>new Response('x')};}});
   const r=await host.fetch(req('/auth/realtime/ticket',{method:'POST'}));assert.ok([429,503].includes(r.status));assert.equal(init,0);assert.equal(r.headers.get('access-control-allow-origin'),APP);}
  const host=createIdentityEdgeHost({resolveTrustedIngress:()=>undefined,realtime:{edgeAddress:yes,edgeGlobal:yes},initialize:async()=>({fetch:async()=>new Response('x')})});assert.equal((await host.fetch(req('/auth/realtime/ticket',{method:'POST'}))).status,503);});
