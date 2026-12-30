@@ -128,10 +128,12 @@ export function createNativeHttp({sessions,native,db,google,passkeys,assetFinger
     return dev?json({device_id:dev.deviceId,access:dev.access,access_expires_at:dev.accessExpiresAt,...(dev.recognition?{recognition:dev.recognition}:{}),...(dev.seedEnrollGrant?{seed_enroll_grant:dev.seedEnrollGrant,seed_enroll_grant_expires_at:dev.seedEnrollGrantExpiresAt}:{})},200,{'Cache-Control':'no-store'}):failure(401,'invalid_grant');
    }
    if(p==='/auth/native/exchange'){
-    const d=await jsonBody(request,['code,redirect_uri,renewal_key,verifier'],4096,true);if(!d)return failure(400,'invalid_request');
+    const d=await jsonBody(request,['code,redirect_uri,renewal_key,verifier'],4096,['platform','enroll']);if(!d)return failure(400,'invalid_request');
     const platform=parsePlatform(d.platform,{kind:'android'});if(platform===null)return failure(400,'invalid_request');
-    const r=await native.exchange({code:d.code,verifier:d.verifier,redirectUri:d.redirect_uri,renewalKey:d.renewal_key,platform});
-    return r?(r.outcome==='existing'?json({device_id:r.deviceId,outcome:'existing',grant_state:r.grantState,...(r.enrollGrant?{enroll_grant:r.enrollGrant,enroll_grant_expires_at:r.enrollGrantExpiresAt}:{})},200,{'Cache-Control':'no-store'}):json({device_id:r.deviceId,access:r.access,access_expires_at:r.accessExpiresAt,grant_state:r.grantState,...(r.enrollGrant?{enroll_grant:r.enrollGrant,enroll_grant_expires_at:r.enrollGrantExpiresAt}:{})},200,{'Cache-Control':'no-store'})):failure(401,'invalid_grant');
+    const enroll=await parseEnroll(d.enroll);if(enroll===null)return failure(400,'invalid_request');
+    const r=await native.exchange({code:d.code,verifier:d.verifier,redirectUri:d.redirect_uri,renewalKey:d.renewal_key,platform,enroll});
+    const seed=r&&r.seedEnrollGrant?{seed_enroll_grant:r.seedEnrollGrant,seed_enroll_grant_expires_at:r.seedEnrollGrantExpiresAt}:{};
+    return r?(r.outcome==='existing'?json({device_id:r.deviceId,outcome:'existing',grant_state:r.grantState,...(r.enrollGrant?{enroll_grant:r.enrollGrant,enroll_grant_expires_at:r.enrollGrantExpiresAt}:{})},200,{'Cache-Control':'no-store'}):json({device_id:r.deviceId,access:r.access,access_expires_at:r.accessExpiresAt,grant_state:r.grantState,...seed,...(r.enrollGrant?{enroll_grant:r.enrollGrant,enroll_grant_expires_at:r.enrollGrantExpiresAt}:{})},200,{'Cache-Control':'no-store'})):failure(401,'invalid_grant');
    }
    if(p==='/auth/native/challenge'){
     const d=await jsonBody(request,['device_id,purpose']);if(!d||typeof d.device_id!=='string'||d.device_id.length>64)return failure(400,'invalid_request');

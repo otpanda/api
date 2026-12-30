@@ -6,6 +6,7 @@ import { database } from './sqlite-helper.js';
 import { NativeSessionService, NATIVE_REDIRECT, extensionProfile } from '../src/native-sessions.js';
 import { pkceChallenge } from '../src/browser-exchanges.js';
 import { DeviceSessionService } from '../src/device-sessions.js';
+import { createNativeHttp } from '../src/native-http.js';
 import { FirstPasskeyEnrollment } from '../src/first-passkey-enrollment.js';
 import { CodeCipher } from '../src/code-cipher.js';
 import { base64urlEncode } from '../src/tokens.js';
@@ -166,4 +167,35 @@ test('replay never discloses a grant that stopped being live: consumed, revoked 
       assert.equal(r2.enrollGrant, undefined, spoil + ': secret never disclosed');
     } finally { f.db.sqlite.close(); }
   }
+});
+
+test('a browser sign-in enrolls an offline-code key with one grant, and only when the request carries the key', async () => {
+  // The exchange route is the Google sign-in on Android and the only sign-in on F-Droid: without this
+  // the device ends the sign-in with no offline grant and can never set itself up by itself.
+  const f = await fixture(); try {
+    const http = createNativeHttp({ sessions: f.sessions, native: f.native, db: f.db, clock: f.now });
+    const post = (p, b) => http.fetch(new Request('https://otpanda-api.abrahammurciano.workers.dev' + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }), { clientAddress: '1.1.1.1' });
+    const secretHash = base64urlEncode(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('s'.repeat(32)))));
+    const v = 'v'.repeat(43), key = await newKey();
+    const mint = async () => f.native.mint({ sourceDeviceId: f.web.deviceId, challenge: await pkceChallenge(v), redirectUri: NATIVE_REDIRECT });
+    const grants = () => f.db.sqlite.prepare('SELECT count(*) n FROM seed_sync_signin_grants').get().n;
+    let m = await mint();
+    let r = await post('/auth/native/exchange', { code: m.code, verifier: v, redirect_uri: NATIVE_REDIRECT, renewal_key: key });
+    let d = await r.json();
+    assert.equal(r.status, 200); assert.equal(d.seed_enroll_grant, undefined, 'no key asked, no grant'); assert.equal(grants(), 0);
+    const claimed = () => f.db.sqlite.prepare('SELECT count(*) n FROM native_exchanges WHERE claimed_at IS NOT NULL').get().n;
+    const claimedBefore = claimed();
+    m = await mint();
+    r = await post('/auth/native/exchange', { code: m.code, verifier: v, redirect_uri: NATIVE_REDIRECT, renewal_key: key, enroll: { secretHash: 'short' } });
+    assert.equal(r.status, 400, 'malformed key refused');
+    assert.equal(claimed(), claimedBefore, 'code not burned');
+    assert.equal(grants(), 0);
+    m = await mint();
+    r = await post('/auth/native/exchange', { code: m.code, verifier: v, redirect_uri: NATIVE_REDIRECT, renewal_key: key, enroll: { secretHash } });
+    d = await r.json();
+    assert.equal(r.status, 200); assert.ok(d.seed_enroll_grant, 'grant returned'); assert.ok(d.access);
+    const row = f.db.sqlite.prepare('SELECT device_id d,owner_id o,credential_id c,expires_at e,secret_hash h FROM seed_sync_signin_grants').get();
+    assert.equal(row.d, d.device_id); assert.equal(row.o, 'owner'); assert.equal(row.c, null, 'never an approver key');
+    assert.equal(row.e, f.now() + 120000, 'the same 120 s window the other sign-ins use'); assert.equal(row.h, secretHash);
+  } finally { f.db.sqlite.close(); }
 });
