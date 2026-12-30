@@ -91,8 +91,10 @@ export function createIdentityEdgeHost({initialize,resolveTrustedIngress,edgeAdd
   if(ext&&!extensionApi)return json({error:'not_found'},404);
   if((ext&&!extBegin)||extRead){
    if(!extRead&&request.method!=='POST')return json({error:'method_not_allowed'},405,securityHeaders);
-   try{const address=canonicalClientAddress(await resolveTrustedIngress(request));if(!address||typeof edgeAddress?.limit!=='function'||typeof(extRead?edgeReadGlobal:edgeAuthGlobal)?.limit!=='function')return json({error:'unavailable'},503,{...securityHeaders,'Retry-After':'60'});
-    if((await edgeAddress.limit({key:await hashText((extRead?'identity:':'extension:')+address)}))?.success!==true||(await(extRead?edgeReadGlobal:edgeAuthGlobal).limit({key:extRead?'otpanda-browser-reads-v1':'otpanda-extension-v1'}))?.success!==true)return json({error:'busy'},429,{...securityHeaders,'Retry-After':'60'});
+   // Same rule as every other path: the extension is metered per client address and
+   // never against a bucket every extension shares.
+   try{const address=canonicalClientAddress(await resolveTrustedIngress(request));if(!address||typeof edgeAddress?.limit!=='function')return json({error:'unavailable'},503,{...securityHeaders,'Retry-After':'60'});
+    if((await edgeAddress.limit({key:await hashText((extRead?'identity:':'extension:')+address)}))?.success!==true)return json({error:'busy'},429,{...securityHeaders,'Retry-After':'60'});
     identity??=Promise.resolve().then(initialize);return await(await identity).fetch(request,ctx);
    }catch{return json({error:'unavailable'},503,{...securityHeaders,'Retry-After':'60'});}
   }
@@ -112,8 +114,6 @@ export function createIdentityEdgeHost({initialize,resolveTrustedIngress,edgeAdd
   if(!allowed.includes(request.method))return fail(405,'method_not_allowed');
   if(!cors&&!nativePath(p)&&!desktopPath(p)&&request.method==='POST'&&origin!==API)return fail(403,'forbidden');// native and desktop routes enforce their own Origin rules
   try{
-   // Mutation ceremonies share the tighter auth budget, not the read budget.
-   const readBudget=!sharingManagementPaths.includes(p)&&(p==='/app-return'||p==='/.well-known/assetlinks.json'||p.startsWith('/v1/')&&!p.startsWith('/v1/manage/first-passkey/')&&!p.startsWith('/v1/manage/passkey/add/')&&!p.startsWith('/v1/manage/seed-sync/')&&!p.startsWith('/v1/manage/local-lock/')&&(!p.startsWith('/v1/manage/totp')||['/v1/manage/totp-code','/v1/manage/totp-codes'].includes(p))&&(!p.startsWith('/v1/manage/security/')||p.endsWith('/status'))&&(!p.startsWith('/v1/manage/recovery/')||p.endsWith('/status'))&&(!p.startsWith('/v1/manage/assignment/')||p.endsWith('/status')));
    // No shared bucket: one sign-in's burst used to exhaust a cap shared by every
    // user of the service, and the refusal landed on the calls that build a
    // device's offline copy. Abuse is metered per client address, which is what
