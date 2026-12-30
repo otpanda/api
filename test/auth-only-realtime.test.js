@@ -37,13 +37,13 @@ test('without the full set of realtime bindings the realtime paths do not exist,
   for(const path of ['/auth/realtime/ticket','/auth/realtime']){assert.equal((await pre(worker,w.env,path)).status,404,path+' preflight '+drop);assert.equal((await worker.fetch(req(path,{method:path.endsWith('ticket')?'POST':'GET',headers:{Origin:APP}}),w.env,{waitUntil(){}})).status,404,path+drop);}
   assert.equal(w.calls.length+w.meter.count()+w.stub.n,0,'nothing charged: '+drop);w.raw.sqlite.close();}
 });
-test('with all bindings: pure preflight, dedicated limiters only (2 edge + 1 ticket), the hub receives the upgrade, one use, other routes unchanged',async()=>{
+test('with all bindings: pure preflight, its own limiters only (1 edge + 1 ticket, never a shared global), the hub receives the upgrade, one use, other routes unchanged',async()=>{
  const w=world(),worker=createAuthOnlyWorker(),{access}=await account(w.raw);w.calls.length=0;const q0=w.meter.count();
  assert.equal((await pre(worker,w.env,'/auth/realtime/ticket')).status,204);assert.equal(w.calls.length+w.meter.count()-q0,0,'preflight is pure');
  assert.equal((await pre(worker,w.env,'/auth/realtime/ticket','POST','authorization, content-type')).status,403);
  const ctx={waitUntil(){}};
  const minted=await worker.fetch(req('/auth/realtime/ticket',{method:'POST',headers:{Origin:APP,Authorization:'Bearer '+access}}),w.env,ctx);assert.equal(minted.status,200);const t=await minted.json();
- assert.deepEqual(w.calls.filter(c=>c.startsWith('REALTIME')).sort(),['REALTIME_ADDRESS_LIMIT','REALTIME_GLOBAL_LIMIT','REALTIME_TICKET_LIMIT'],'one of each dedicated limiter');
+ assert.deepEqual(w.calls.filter(c=>c.startsWith('REALTIME')).sort(),['REALTIME_ADDRESS_LIMIT','REALTIME_TICKET_LIMIT'],'address and ticket only, never the shared global');
  assert.equal(w.calls.filter(c=>c.startsWith('IDENTITY')||c.startsWith('SIGNUP')).length,0,'the shared auth/read/signup pools are never charged');
  const up=await worker.fetch(req('/auth/realtime',{headers:{Origin:APP,Upgrade:'websocket','Sec-WebSocket-Protocol':'otpanda.v1, '+t.ticket}}),w.env,ctx);assert.equal(up.status,200);assert.equal(w.stub.connects,1);
  assert.equal((await worker.fetch(req('/auth/realtime',{headers:{Origin:APP,Upgrade:'websocket','Sec-WebSocket-Protocol':'otpanda.v1, '+t.ticket}}),w.env,ctx)).status,401,'ticket is single use');
