@@ -61,7 +61,7 @@ export class NativeSessionService{
  // every mismatch is the same generic refusal). A wrong verifier or redirect never matches the
  // claim, so the code is not burned. The first valid claim binds whatever well-formed key it
  // carries; a replay must present that exact key.
- async exchange({code,verifier,redirectUri,renewalKey,platform=UNKNOWN_PLATFORM}){
+ async exchange({code,verifier,redirectUri,renewalKey,platform=UNKNOWN_PLATFORM,enroll}){
   if(!this.redirectOk(redirectUri)||!await importRenewalKey(renewalKey))return undefined; // refused before the code is spent
   const c=await digest(code),challenge=await pkceChallenge(verifier);if(!c||!challenge)return undefined;
   const now=this.now(),replay=()=>this.exchangeOutcome({id:c.id,hash:c.hash,challenge,redirectUri,renewalKey});
@@ -80,6 +80,11 @@ export class NativeSessionService{
    if(grantExpiry>at)sealed=JSON.stringify(await (await this.sealing()).encrypt(grant.token,{ownerId:pre.owner_id,recordId:c.id,serviceId:'exchange-enrollment-grant-v1',receivedAt:at,expiresAt:grantExpiry}));
   }
   const methodOk=`EXISTS(SELECT 1 FROM account_security s WHERE s.owner_id=x.owner_id AND s.generation=x.generation) AND ((x.credential_id IS NOT NULL AND EXISTS(SELECT 1 FROM passkey_credentials p WHERE p.credential_id=x.credential_id AND p.owner_id=x.owner_id AND p.revoked_at IS NULL)) OR (x.provider_identity_id IS NOT NULL AND EXISTS(SELECT 1 FROM provider_identities g WHERE g.identity_id=x.provider_identity_id AND g.owner_id=x.owner_id AND g.revoked_at IS NULL)))`;
+  // Offline-code key only (never an approver key): the same single-use 120 s grant the passkey and
+  // Google-complete sign-ins mint, so a browser sign-in can set the device up for offline codes with
+  // no extra prompt. Created before the batch and written after it, so it exists only once the
+  // session row went in.
+  const seedGrant=enroll?await grantStatement(this.db,{deviceId:dev,ownerId:pre.owner_id,generation:pre.generation,credentialId:null,enroll,now:at}).catch(()=>undefined):undefined;
   const stmts=[
    this.db.prepare('UPDATE native_exchanges SET claimed_at=?5,claim_nonce=?7 WHERE exchange_id=?1 AND secret_digest=?2 AND challenge=?3 AND redirect_uri=?4 AND created_at<=?5 AND expires_at>?5 AND client_kind=?6 AND claimed_at IS NULL').bind(c.id,c.hash,challenge,redirectUri,at,this.kind,marker),
    this.db.prepare(`INSERT INTO device_sessions (device_id,owner_id,credential_id,provider_identity_id,generation,client_kind,created_at,last_used_at,expires_at) SELECT ?1,x.owner_id,x.credential_id,x.provider_identity_id,x.generation,'${this.kind}',?2,?2,?3 FROM native_exchanges x WHERE x.exchange_id=?4 AND x.claim_nonce=?5 AND (SELECT count(*) FROM device_sessions WHERE owner_id=x.owner_id AND revoked_at IS NULL AND expires_at>?2)<${MAX_DEVICES} AND ${methodOk} AND (x.credential_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM new_device_verification v WHERE v.owner_id=x.owner_id)) AND (${this.kind==='android'?'x.source_device_id IS NULL OR ':''}EXISTS(SELECT 1 FROM device_sessions w WHERE w.device_id=x.source_device_id AND w.owner_id=x.owner_id AND w.client_kind='web' AND w.revoked_at IS NULL AND w.expires_at>?2 AND w.generation=x.generation))`).bind(dev,at,at+IDLE,c.id,marker),
@@ -102,6 +107,7 @@ export class NativeSessionService{
   const delivered=!!carried&&results[mintIndex].meta.changes>=1;
   const out={deviceId:dev,access:access.token,accessExpiresAt:at+ACCESS,idleExpiresAt:at+IDLE,grantState:!carried?'none':delivered?'delivered':'unavailable'};
   if(delivered){out.enrollGrant=grant.token;out.enrollGrantExpiresAt=grantExpiry;}
+  if(await writeGrant(seedGrant)){out.seedEnrollGrant=seedGrant.token;out.seedEnrollGrantExpiresAt=seedGrant.expiresAt;}
   return out;
  }
  // Positive exact-match replay settlement: the identical tuple (code digest, PKCE challenge,
