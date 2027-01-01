@@ -4,6 +4,8 @@ import{json,takeRateLimit}from'./sessions.js';
 import{createDeviceSessionAuth}from'./device-session-auth.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io';
 const paths=new Set(['/v1/manage/assignment/begin','/v1/manage/assignment/finish','/v1/manage/assignment/status']);
+// Exported for the route-list test, so a path added here cannot drift out of the edge or the deployed worker.
+export const ASSIGNMENT_INTENT_PATHS=[...paths];
 export function createAssignmentIntentHttp({db,sessions,intents,clock=Date.now,native=false}={}){
  const auth=createDeviceSessionAuth({sessions,native});
  return{async fetch(request,{clientAddress}={}){

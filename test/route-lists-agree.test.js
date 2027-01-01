@@ -13,6 +13,14 @@ import { createIdentityRuntime } from '../src/identity-runtime.js';
 import { ENTRY_MANAGE_PATHS } from '../src/entry-manage-http.js';
 import { sharingManagementPaths } from '../src/sharing-routes-http.js';
 import { APPROVAL_PATHS } from '../src/approvals-http.js';
+import { ADD_PASSKEY_PATHS } from '../src/additional-passkey-http.js';
+import { ASSIGNMENT_INTENT_PATHS } from '../src/assignment-intent-http.js';
+import { DEVICE_READ_PATHS } from '../src/device-read-http.js';
+import { ENTRY_RULES_PATHS } from '../src/entry-rules-http.js';
+import { RULE_INTENT_PATHS } from '../src/rule-intent-http.js';
+import { WORKSPACE_METADATA_PATHS } from '../src/workspace-metadata-http.js';
+import { NATIVE_SIGNUP_PATHS } from '../src/native-signup-http.js';
+import { DEVICE_KEY_PATHS } from '../src/device-key-http.js';
 
 const NOW = 1_800_000_000_000, API = 'https://otpanda-api.abrahammurciano.workers.dev', APP = 'https://otpanda.github.io';
 const yes = { limit: async () => ({ success: true }) };
@@ -68,12 +76,45 @@ test('every path the deployed worker lists is routed by the edge', () => {
   assert.deepEqual(unrouted, [], 'the deployed worker accepts these but the edge does not route them: ' + unrouted.join(', '));
 });
 
-test('every handler-exported route is in both lists', () => {
-  const groups = { entry: ENTRY_MANAGE_PATHS, sharing: sharingManagementPaths, approvals: APPROVAL_PATHS };
-  for (const [group, paths] of Object.entries(groups)) {
+// Every handler that owns a path list, with the layers that must know about each of its routes:
+// `worker` is the deployed worker's route list, `edge` the identity edge's methods map, and `runtime` the
+// request probe below. A handler that drifts out of any of those layers is a 404 in production, which is
+// what happened to the entry routes in api#262.
+//
+// Native signup is the one row that is not on the identity edge: the browser adapter serves those routes,
+// so requiring them there (or in this host's probe) would encode a false claim about where they live.
+// Device key is listed by its default android profile; the desktop profile serves the same operations
+// under `/auth/desktop/device-key/`, which is a different list rather than a second entry here.
+// realtime-http.js has no static list at all - its routes are mounted only while realtime is configured -
+// so it is named in `realtime` above and nowhere in this table.
+const GROUPS = [
+  { group: 'entry management', paths: ENTRY_MANAGE_PATHS },
+  { group: 'sharing', paths: sharingManagementPaths },
+  { group: 'approvals', paths: APPROVAL_PATHS },
+  { group: 'add passkey', paths: ADD_PASSKEY_PATHS },
+  { group: 'assignment intent', paths: ASSIGNMENT_INTENT_PATHS },
+  { group: 'device read', paths: DEVICE_READ_PATHS },
+  { group: 'entry rules', paths: ENTRY_RULES_PATHS },
+  { group: 'rule intent', paths: RULE_INTENT_PATHS },
+  { group: 'workspace metadata', paths: WORKSPACE_METADATA_PATHS },
+  { group: 'device key (default android profile)', paths: DEVICE_KEY_PATHS },
+  { group: 'native signup', paths: NATIVE_SIGNUP_PATHS, edge: false, runtime: false },
+];
+
+test('every handler-exported route is in the layers that serve it', () => {
+  for (const { group, paths, edge = true, runtime = true } of GROUPS) {
+    assert.ok(paths.length > 0, group + ' exported an empty path list, so this row would pass vacuously');
     for (const path of paths) {
-      assert.ok(identityRouteMethods.has(path), group + ' route ' + path + ' is not routed by the edge');
       assert.ok(deployedRoutePaths.has(path), group + ' route ' + path + ' is not in the deployed worker route list');
+      if (edge) assert.ok(identityRouteMethods.has(path), group + ' route ' + path + ' is not routed by the edge');
+      // A row that claims the runtime dispatches its paths must not be skipped by the probe below,
+      // otherwise the claim is only ever asserted, never exercised.
+      if (runtime) {
+        assert.ok(
+          !notExercised(path),
+          group + ' route ' + path + ' is excluded from the runtime probe, so nothing checks that it is dispatched',
+        );
+      }
     }
   }
 });

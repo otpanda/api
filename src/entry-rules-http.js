@@ -7,6 +7,8 @@ import {SESSION_METHOD_JOIN_DELEGATED as MJ,SESSION_METHOD_ACTIVE_DELEGATED as M
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',ID=/^[A-Za-z0-9_-]{1,128}$/;
 const CAP='/v1/manage/rules/capabilities';
 const PATHS=new Set([CAP,'/v1/manage/entry/rules','/v1/manage/entry/rule','/v1/manage/entry/rule/delete']);
+// Exported for the route-list test.
+export const ENTRY_RULES_PATHS=[...PATHS];
 // Owner-only sender rules (service_routes rows created by Assign). Web device bearer or android bearer, never cookie, extension or token.
 //  GET  /v1/manage/entry/rules[?cursor=<ruleId>] -> {next?:ruleId, rules:[{ruleId,entryId,sourceId,sourceLabel,kind,senderKind,sender,phrase|null,createdAt|null}]}
 //  POST /v1/manage/entry/rule        {ruleId,phrase|null}  set or clear the optional case-insensitive phrase

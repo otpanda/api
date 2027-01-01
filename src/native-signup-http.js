@@ -7,6 +7,8 @@ import {importRenewalKey} from './access-renewal.js';
 import {canonicalAccountEmail} from './account-identity.js';
 import {base64urlEncode} from './tokens.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',REDIRECT='https://otpanda.github.io/app/',PATHS=['/auth/native/signup/email','/auth/native/signup/begin','/auth/native/signup/finish'];
+// Exported for the route-list test. The browser adapter serves these, not the identity edge.
+export const NATIVE_SIGNUP_PATHS=[...PATHS];
 const failure=(status,error,extra={})=>json({error},status,{'Cache-Control':'no-store',...extra});
 export const nativeSignupBinding=renewalKey=>'native-signup-v1:'+renewalKey;
 async function body(request,keys,withPlatform=false){
