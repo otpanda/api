@@ -2,6 +2,8 @@ import {json,takeRateLimit} from './sessions.js';
 import {createDeviceSessionAuth} from './device-session-auth.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',cors={'Access-Control-Allow-Origin':APP,Vary:'Origin'};
 const PATHS=new Set(['/v1/manage/workspace/metadata','/v1/manage/workspace/bootstrap']);
+// Exported for the route-list test.
+export const WORKSPACE_METADATA_PATHS=[...PATHS];
 // Unmounted adapter. Authenticated workspace metadata sync: one offline edit
 // per POST, authenticated bootstrap per GET. The viewer identity comes only
 // from a validated web or android device session, never from the body. Error

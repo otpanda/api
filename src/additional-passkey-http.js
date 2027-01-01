@@ -4,6 +4,8 @@ import {AddPasskeyEnrollment,ADD_ACTION} from './additional-passkey.js';
 import {PasskeyService} from './passkey-service.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io',webCors={'Access-Control-Allow-Origin':APP,Vary:'Origin'};
 const PATHS=['verify-begin','verify-finish','register-begin','register-finish'];
+// The full paths this handler answers, for the route-list test: the steps above under their prefix.
+export const ADD_PASSKEY_PATHS=PATHS.map(s=>'/v1/manage/passkey/add/'+s);
 async function body(request){const reader=request.body?.getReader();if(!reader)return;let out='',n=0;const d=new TextDecoder('utf-8',{fatal:true});try{for(;;){const r=await reader.read();if(r.done)break;n+=r.value.byteLength;if(n>24576){await reader.cancel();return;}out+=d.decode(r.value,{stream:true});}return JSON.parse(out+d.decode());}catch{return;}finally{reader.releaseLock();}}
 // native: also accept the Android client (no Origin, android access kind); passkeys must then accept the android signing origin.
 export function createAddPasskeyHttp({db,sessions,clock=Date.now,native=false,passkeys=new PasskeyService(db,{clock}),enrollment=new AddPasskeyEnrollment(db,{clock,passkeys})}={}){

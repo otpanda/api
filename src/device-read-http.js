@@ -8,6 +8,8 @@ const WEB_CORS={'Access-Control-Allow-Origin':APP,'Access-Control-Expose-Headers
 // extensionOrigins (array, default null = disabled): lets an EXTENSION-kind session, and only that kind, GET entries and active-codes. Never any other
 // path, never any other method, no CORS headers for it. Pinned origins are a coarse filter; the token kind is what authenticates.
 const EXT_PATHS=new Set(['/v1/manage/entries','/v1/manage/active-codes']);
+// Exported for the route-list test. EXT_PATHS is a subset of these, not a group of its own.
+export const DEVICE_READ_PATHS=[...paths];
 export function createDeviceReadHttp({db,sessions,sources,access,clock=Date.now,native=false,extensionOrigins=null}={}){
  if(!db||!sources||!access)throw new TypeError('Read dependencies required');
  const auth=createDeviceSessionAuth({sessions,native}),extAuth=extensionOrigins?createDeviceSessionAuth({sessions,extension:true,extensionOrigins}):undefined;

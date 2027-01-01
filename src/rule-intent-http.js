@@ -4,6 +4,8 @@ import{json,takeRateLimit}from'./sessions.js';
 import{createDeviceSessionAuth}from'./device-session-auth.js';
 const API='https://otpanda-api.abrahammurciano.workers.dev',APP='https://otpanda.github.io';
 const paths=new Set(['/v1/manage/rule-intent/begin','/v1/manage/rule-intent/finish','/v1/manage/rule-intent/status']);
+// Exported for the route-list test.
+export const RULE_INTENT_PATHS=[...paths];
 export function createRuleIntentHttp({db,sessions,intents,clock=Date.now,native=false,ready=null}={}){
  const auth=createDeviceSessionAuth({sessions,native});
  return{async fetch(request,{clientAddress}={}){

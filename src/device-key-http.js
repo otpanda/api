@@ -11,6 +11,9 @@ const API='https://otpanda-api.abrahammurciano.workers.dev',NS={'Cache-Control':
 const KEYS={'enroll-begin':['grant','publicJwk'],'enroll-finish':['grant','signature','token'],'enroll-status':['digest'],'adopt-begin':['digest'],'adopt-finish':['digest','signature','token']};
 // The ONLY two valid profiles; both fields fixed here, never taken from a request or caller-built object.
 export const DEVICE_KEY_PROFILES=Object.freeze({android:Object.freeze({kind:'android',prefix:'/v1/manage/device-key/'}),desktop:Object.freeze({kind:'desktop',prefix:'/auth/desktop/device-key/'})});
+// The default (android) profile's full paths, for the route-list test. The desktop profile serves the same
+// operations under its own prefix, which is why the profile is named in the test's row rather than assumed.
+export const DEVICE_KEY_PATHS=Object.keys(KEYS).map(k=>DEVICE_KEY_PROFILES.android.prefix+k);
 export function createDeviceKeyHttp({db,sessions,enrollment,keys,clock=Date.now,profile=DEVICE_KEY_PROFILES.android}={}){
  if(profile!==DEVICE_KEY_PROFILES.android&&profile!==DEVICE_KEY_PROFILES.desktop)throw new TypeError('Known device-key profile required');
  if(enrollment?.kind!==profile.kind)throw new TypeError('Enrollment kind must match the route profile');
