@@ -16,3 +16,24 @@ test('failed notification attention, delivered notification ok, no public writes
   }finally{f.raw.sqlite.close();}
  }
 });
+
+test('the failed-notification probe is answered by its index, not by a table scan',async()=>{
+ // api#183: the probe is the only reader that asks this question, so the statement it actually sends is
+ // explained here rather than a copy of it. A future edit to the probe that drops the index has to show up
+ // in this test, not only in production.
+ const f=fixture(),seen=[];
+ const db={prepare(sql){if(/^\s*SELECT 1 x FROM recovery_/.test(sql))seen.push(sql);return f.raw.prepare(sql);}};
+ try{
+  assert.equal(await recoveryDeliveryStatus({db,clock:()=>NOW}),'ok');
+  assert.equal(seen.length,2,'the probe asks two existence questions');
+  const explain=sql=>f.raw.sqlite.prepare('EXPLAIN QUERY PLAN '+sql).all().map(r=>r.detail).join(' | ');
+  assert.match(seen[0],/FROM recovery_notifications WHERE failed_at IS NOT NULL/);
+  assert.match(explain(seen[0]),/USING COVERING INDEX recovery_notifications_failed/);
+  assert.doesNotMatch(explain(seen[0]),/\bSCAN\b/);
+  // The code-job question is one statement with a disjunction plus the decoy exclusion, and SQLite answers
+  // that with a table scan even with a partial index on the failed column. It is left as it is: this index
+  // change is for the notifications question, and a disjunction would need the probe split into two
+  // statements to benefit, which is a separate decision.
+  assert.match(explain(seen[1]),/\bSCAN recovery_code_jobs\b/);
+ }finally{f.raw.sqlite.close();}
+});
